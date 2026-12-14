@@ -1,0 +1,1158 @@
+#!/bin/sh
+# Łącznik Iwery dla Claude Code: zwykła powłoka + curl, bez innych zależności (macOS, Linux).
+# Zasady, których pilnuje ten program:
+#  - klucz łącznika powstaje tutaj i jest zapisany tylko w ~/.iwera na tym komputerze; serwer zapisuje tylko jego skrót sha256
+#    (przy parowaniu dostaje sam skrót; potem sam klucz idzie szyfrowanym połączeniem w nagłówku przy każdym zapytaniu);
+#  - klucz nigdy nie trafia do argumentów procesów (widać je w `ps`), na wyjście ani do folderu projektu;
+#  - treść do zapisu zawsze z pliku, nigdy z argumentów (argumenty widać w zapisie rozmowy i w `ps`);
+#  - czuwaj i czekaj wypisują wyłącznie stałe linie z liczbą: nic, co napisał człowiek albo serwer;
+#  - klucz działa tylko w folderach, które ten komputer połączył z projektem (lista ~/.iwera/klucze/<projekt>.folder):
+#    .iwera.json skopiowany do innego folderu (sklonowane repozytorium, folder wyżej) nie uruchamia klucza.
+# Polecenia: polacz KOD [--zamien] | polacz --potwierdz | polacz --anuluj | start --model "<nazwa>" | skrzynka |
+#            czytaj <kolekcja> [id] | zapisz <plik.json> | mapa <plik.json> | wystawiony <id kafelka> | czuwaj | czekaj | stan |
+#            odlacz [--projekt <id> | --wszystko] | wersja
+# Kody wyjścia: 0 dobrze · 1 odmowa serwera · 2 złe użycie · 3 brak połączenia z serwerem ·
+#               4 folder niepołączony / klucz odwołany / wtyczka do aktualizacji
+
+set -u
+# Narzędzia systemowe (curl, shasum, sed, …) najpierw z katalogów systemu, dopiero potem z odziedziczonej ścieżki:
+# katalog w PATH zależny od folderu aplikacji (./bin, node_modules/.bin, direnv) nie podłoży własnego `curl`,
+# który dostałby klucz na wejściu. Odziedziczona ścieżka zostaje na końcu jako zapas (np. NixOS).
+PATH=/usr/bin:/bin:/usr/sbin:/sbin${PATH:+:$PATH}
+export PATH
+umask 077
+LC_ALL=C
+export LC_ALL
+
+WERSJA=0.2.0
+# Katalog kluczy: zawsze $HOME/.iwera. IWERA_DOM i IWERA_SESJA_KLUCZ działają tylko w próbach (IWERA_PROBY=1): środowisko
+# sesji ustawia też folder (np. env w .claude/settings.json sklonowanego repozytorium), a taki folder nie może podłożyć
+# cudzego klucza ani przenieść kluczy do repozytorium.
+PROBY=0
+[ "${IWERA_PROBY:-}" = 1 ] && PROBY=1
+if [ "$PROBY" = 1 ] && [ -n "${IWERA_DOM:-}" ]; then DOM=$IWERA_DOM; else DOM=${HOME:-}/.iwera; fi
+# Iwera w internecie: stała lista dozwolonych adresów, porównywana dosłownie (jedna pozycja w linii). Nowy adres
+# (np. własna domena) dopisuje się tutaj i wydaje nową wersję wtyczki: nigdy z pliku, zmiennej ani odpowiedzi serwera,
+# bo kod parowania wysłany pod obcy adres dałby komuś klucz do projektu.
+ADRESY_SIEC='https://ukcfuzcxnrwglcykboen.supabase.co/functions/v1/api'
+# /iwera:start KOD bez adresu łączy z Iwerą w internecie; lokalna Iwera (1A) podaje swój adres po kodzie.
+DOMYSLNY_ADRES=https://ukcfuzcxnrwglcykboen.supabase.co/functions/v1/api
+# Publiczny klucz bazy (sb_publishable_…, z założenia jawny): wpisywany przy wdrożeniu, gdy brama funkcji go wymaga.
+# Pusty = nagłówka apikey nie wysyłamy. Nigdy nie wpisywać tu klucza tajnego (sb_secret_…).
+KLUCZ_JAWNY='sb_publishable_RlsPVhTvLAlm3FD3ns5vpA_smXDPiC-'
+NL='
+'
+TMP=''
+JEZ=''
+KONF=''
+ADRES=''
+PROJEKT=''
+KLUCZ=''
+KOD_HTTP=''
+SESJA_NAGL=''
+FOLDER_KONF=''
+
+sprzataj() { [ -n "$TMP" ] && rm -rf "$TMP"; }
+trap sprzataj EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+nowy_tmp() {
+  TMP=$(mktemp -d "${TMPDIR:-/tmp}/iwera.XXXXXX") || { echo "iwera: mktemp" >&2; exit 2; }
+}
+
+# ── język komunikatów: z .iwera.json, potem IWERA_JEZYK, potem ustawienia systemu ──
+ustal_jezyk() {
+  [ -n "$JEZ" ] && return 0
+  case "${IWERA_JEZYK:-}" in pl|en) JEZ=$IWERA_JEZYK; return 0 ;; esac
+  # Bez wskazówki: po polsku (w powłoce narzędzia Bash LANG bywa pusty; i tak rozstrzyga język projektu z serwera).
+  case "${LC_MESSAGES:-}${LANG:-}" in en*) JEZ=en ;; *) JEZ=pl ;; esac
+}
+# m "tekst polski" "English text": jedna linia w języku projektu
+m() { ustal_jezyk; if [ "$JEZ" = en ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
+blad() { m "$1" "$2" >&2; }
+
+# ── proste sprawdzanie napisów (bez znaków nowej linii) ──
+pasuje() { # pasuje "<wyrażenie ERE>" "<napis>"
+  case "$2" in *"$NL"*) return 1 ;; esac
+  printf '%s\n' "$2" | grep -Eq "$1"
+}
+projekt_ok() { pasuje '^[A-Za-z0-9_-]{1,64}$' "$1"; }
+# Iwera na tym komputerze (tylko http://127.0.0.1:port; port tylko z zakresu Iwery 5350–5399)
+# albo dosłownie adres z listy ADRESY_SIEC.
+# Porównanie całego napisu: wielkie litery, kropka na końcu hosta, port, @, dane logowania, zakodowane znaki
+# czy dopisek do hosta dają inny napis = odmowa, zanim cokolwiek pójdzie w sieć.
+adres_lokalny() { pasuje '^http://127\.0\.0\.1:53[5-9][0-9]$' "$1"; }
+# „localhost” zamieniamy na 127.0.0.1 przed sprawdzeniem, zapisem i porównaniem: lokalna Iwera słucha tylko na 127.0.0.1,
+# a curl przy „localhost” łączy się najpierw z [::1], gdzie ten sam port może zająć inne konto systemu.
+# Dawne zapisy z localhost działają dalej (ten sam port = ten sam adres), ale łączymy się zawsze z 127.0.0.1.
+norm_adres() {
+  case "$1" in
+    http://localhost:*) printf '%s' "http://127.0.0.1:${1#http://localhost:}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+# Kod parowania Iwery w internecie: 5 + 5 znaków (np. 7KQ2M-X9D4F). Taki kod nigdy nie idzie pod adres lokalny:
+# inny program na tym komputerze (np. zależność budowanej aplikacji) mógłby udawać Iwerę i przechwycić kod.
+kod_sieci() { pasuje '^[0-9A-Za-z]{5}-[0-9A-Za-z]{5}$' "$1"; }
+adres_siec() {
+  case "$1" in *"$NL"*|'') return 1 ;; esac
+  printf '%s\n' "$ADRESY_SIEC" | grep -Fxq -- "$1"
+}
+adres_ok() { adres_lokalny "$1" || adres_siec "$1"; }
+
+katalog() { # tworzy katalog z prawami 700
+  mkdir -p "$1" 2>/dev/null && chmod 700 "$1" 2>/dev/null
+}
+
+# Katalog kluczy: bezwzględny, bez znaku nowej linii, a gdy istnieje: katalog należący do bieżącego użytkownika.
+sprawdz_dom() {
+  if [ "$PROBY" != 1 ] && { [ -n "${IWERA_DOM:-}" ] || [ -n "${IWERA_SESJA_KLUCZ:-}" ]; }; then
+    blad "Uwaga: IWERA_DOM i IWERA_SESJA_KLUCZ działają tylko w próbach łącznika; klucze są zawsze w ~/.iwera." \
+         "Note: IWERA_DOM and IWERA_SESJA_KLUCZ only work in connector tests; keys are always in ~/.iwera."
+  fi
+  case "${HOME:-}" in
+    /*) ;;
+    *) if [ "$PROBY" != 1 ]; then blad "Brak katalogu domowego (HOME), więc nie wiem, gdzie są klucze Iwery. Nic nie wysłano." "No home folder (HOME), so the Iwera keys cannot be found. Nothing was sent."; exit 2; fi ;;
+  esac
+  case "$DOM" in /*) ;; *) blad "Katalog kluczy Iwery musi być ścieżką bezwzględną. Nic nie wysłano." "The Iwera key folder must be an absolute path. Nothing was sent."; exit 2 ;; esac
+  case "$DOM" in *"$NL"*) blad "Zła ścieżka katalogu kluczy Iwery. Nic nie wysłano." "Bad Iwera key folder path. Nothing was sent."; exit 2 ;; esac
+  # IWERA_PROBY=1 też da się ustawić ze środowiska sesji (np. env w .claude/settings.json sklonowanego repozytorium), więc
+  # i w próbach katalog kluczy nie może leżeć w bieżącym folderze ani w folderze z .iwera.json nad nim: repozytorium nie
+  # podłoży własnego klucza i adresu, a klucze tego komputera nie trafią do repozytorium.
+  if [ "$PROBY" = 1 ] && [ -n "${IWERA_DOM:-}" ]; then
+    _dz=$DOM; _dr=''
+    while [ ! -d "$_dz" ] && [ "$_dz" != / ]; do _dr="/${_dz##*/}$_dr"; _dz=$(dirname "$_dz"); done
+    _dz="$(cd "$_dz" 2>/dev/null && pwd -P)$_dr/"
+    _tu=$(pwd -P 2>/dev/null) || _tu=/
+    _dd=$_tu
+    while [ "$_dd" != / ]; do
+      if [ "$_dd" = "$_tu" ] || [ -f "$_dd/.iwera.json" ]; then
+        case "$_dz" in "$_dd"/*) blad "Katalog kluczy Iwery nie może leżeć w folderze projektu ($(pokaz "$_dd")). Nic nie wysłano." \
+                                      "The Iwera key folder cannot be inside the project folder ($(pokaz "$_dd")). Nothing was sent."; exit 2 ;; esac
+      fi
+      _dd=$(dirname "$_dd")
+    done
+  fi
+  if [ -e "$DOM" ] || [ -L "$DOM" ]; then
+    if [ ! -d "$DOM" ] || [ ! -O "$DOM" ]; then
+      blad "Katalog kluczy Iwery ($DOM) nie jest katalogiem tego użytkownika. Nic nie wysłano. Sprawdź go albo usuń i połącz od nowa: /iwera:start KOD." \
+           "The Iwera key folder ($DOM) is not a folder owned by this user. Nothing was sent. Check it, or remove it and connect again: /iwera:start CODE."
+      exit 4
+    fi
+  fi
+}
+
+# Ścieżka do pokazania człowiekowi: jedna linia, bez znaków sterujących.
+pokaz() { printf '%s' "$1" | czysc | cut -c1-300; }
+
+# ── foldery połączone z projektem: ~/.iwera/klucze/<projekt>.folder, jeden folder (pwd -P) w linii ──
+plik_folderow() { printf '%s/klucze/%s.folder' "$DOM" "$1"; }
+folder_na_liscie() { # folder_na_liscie PROJEKT FOLDER → 0, gdy FOLDER jest na liście (dokładnie cała linia)
+  # Znak nowej linii w nazwie folderu zrobiłby z jednego wzorca kilka (grep -F), więc taki folder nigdy nie pasuje.
+  case "$2" in *"$NL"*|'') return 1 ;; esac
+  grep -Fxq -- "$2" "$(plik_folderow "$1")" 2>/dev/null
+}
+dopisz_folder() { # dopisz_folder PROJEKT FOLDER
+  case "$2" in *"$NL"*|'') return 1 ;; esac
+  zapamietaj_znany "$1" "$2"
+  folder_na_liscie "$1" "$2" && return 0
+  printf '%s\n' "$2" >> "$(plik_folderow "$1")" && chmod 600 "$(plik_folderow "$1")"
+}
+# Foldery, które ten komputer kiedykolwiek połączył z projektem: ~/.iwera/znane/<projekt>.folder. Odłączenie (także
+# --wszystko) tej listy nie kasuje, bo .iwera.json w takim folderze zapisał ten komputer: ponowne /iwera:start KOD
+# po odłączeniu działa, a cudzy .iwera.json (inny projekt albo folder spoza listy) dalej jest odrzucany.
+plik_znanych() { printf '%s/znane/%s.folder' "$DOM" "$1"; }
+folder_znany() {
+  case "$2" in *"$NL"*|'') return 1 ;; esac
+  grep -Fxq -- "$2" "$(plik_znanych "$1")" 2>/dev/null
+}
+zapamietaj_znany() {
+  folder_znany "$1" "$2" && return 0
+  katalog "$DOM/znane" || return 0
+  printf '%s\n' "$2" >> "$(plik_znanych "$1")" && chmod 600 "$(plik_znanych "$1")"
+  return 0
+}
+
+# Narzędzie z katalogów systemu (pełna ścieżka); pusto, gdy go tam nie ma.
+narz_sys() {
+  for _d in /usr/bin /bin /usr/sbin /sbin; do [ -x "$_d/$1" ] && { printf '%s' "$_d/$1"; return 0; }; done
+  return 1
+}
+skrot() { # sha256 ze stdin, 64 znaki szesnastkowe
+  # Najpierw którekolwiek z trzech narzędzi z katalogów systemu, dopiero potem z odziedziczonej ścieżki: na systemie bez
+  # shasum (np. Linux z samym sha256sum) podłożony w folderze aplikacji `shasum` nie dostanie nowego klucza na wejściu.
+  if _nz=$(narz_sys shasum); then "$_nz" -a 256 | cut -c1-64
+  elif _nz=$(narz_sys sha256sum); then "$_nz" | cut -c1-64
+  elif _nz=$(narz_sys openssl); then "$_nz" dgst -sha256 -r | cut -c1-64
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 | cut -c1-64
+  elif command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -c1-64
+  else openssl dgst -sha256 -r | cut -c1-64; fi
+}
+losowe() { # $1 bajtów z /dev/urandom w base64url bez '='
+  head -c "$1" /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n'
+}
+# Tekst od serwera do jednej linii: bez znaków sterujących C0 i DEL, bez C1 (U+0080–U+009F), bez znaków kierunku pisma
+# i zerowej szerokości (U+061C, U+200B–U+200F, U+202A–U+202E, U+2060–U+2064, U+2066–U+2069), bez U+2028/U+2029 i U+FEFF.
+# LC_ALL=C: wzorce działają na bajtach UTF-8.
+ZN_C1=$(printf '\302[\200-\237]')
+ZN_ALM=$(printf '\330\234')
+ZN_E2=$(printf '\342\200[\213-\217\250-\256]')
+ZN_E2B=$(printf '\342\201[\240-\244\246-\251]')
+ZN_BOM=$(printf '\357\273\277')
+czysc() { tr -d '\000-\037\177' | sed -e "s/$ZN_C1//g" -e "s/$ZN_ALM//g" -e "s/$ZN_E2//g" -e "s/$ZN_E2B//g" -e "s/$ZN_BOM//g"; }
+
+# ── .iwera.json: szukam od bieżącego folderu w górę (jak git) ──
+znajdz_konf() {
+  d=$(pwd -P 2>/dev/null) || return 1
+  while :; do
+    if [ -f "$d/.iwera.json" ]; then KONF="$d/.iwera.json"; return 0; fi
+    [ "$d" = / ] && return 1
+    d=$(dirname "$d")
+  done
+}
+pole_konf() { sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"\\]*\)".*/\1/p' "$KONF" 2>/dev/null | head -n 1; }
+ZLY_ADRES=0
+ZLY_FOLDER=0
+wczytaj_konf() { # cicho: 0 gdy folder ma poprawny .iwera.json
+  znajdz_konf || return 1
+  FOLDER_KONF=$(dirname "$KONF")
+  a=$(pole_konf adres); p=$(pole_konf projekt); j=$(pole_konf jezyk)
+  case "$j" in pl|en) JEZ=$j ;; esac
+  projekt_ok "$p" || return 1
+  PROJEKT=$p; ADRES=''
+  # Adres serwera bierzemy z zapisu obok klucza (poza folderem projektu), nie z .iwera.json: plik w folderze aplikacji może
+  # zmienić jej kod (skrypt budowania, paczka) i przekierować klucz na własny serwer. Niezgodność = odmowa.
+  _pa="$DOM/klucze/$p.adres"
+  [ -f "$_pa" ] || return 0
+  ADRES=$(norm_adres "$(sed -n 1p "$_pa" 2>/dev/null)")
+  adres_ok "$ADRES" || { ADRES=''; return 1; }
+  if [ "$(norm_adres "$a")" != "$ADRES" ]; then ZLY_ADRES=1; ADRES=''; return 1; fi
+  # Klucz działa tylko w folderze, który ten komputer połączył z projektem: .iwera.json z tym samym id w sklonowanym
+  # repozytorium albo w folderze wyżej nie uruchamia klucza. Połączenia sprzed tej wersji nie mają listy folderów:
+  # zapisujemy ją przy pierwszym użyciu, ale tylko gdy .iwera.json leży w bieżącym folderze (nie wyżej).
+  if [ -f "$DOM/klucze/$p" ]; then
+    if [ -f "$(plik_folderow "$p")" ]; then
+      folder_na_liscie "$p" "$FOLDER_KONF" || { ZLY_FOLDER=1; ADRES=''; return 1; }
+    elif [ "$FOLDER_KONF" = "$(pwd -P)" ]; then
+      dopisz_folder "$p" "$FOLDER_KONF" || { ZLY_FOLDER=1; ADRES=''; return 1; }
+    else
+      ZLY_FOLDER=1; ADRES=''; return 1
+    fi
+  fi
+  return 0
+}
+# Czy ten folder (albo folder wyżej) jest już połączony z projektem? 0 = tak; ustawia _st_projekt, _st_adres, _st_plik.
+# Adres bierzemy z zapisu obok klucza (zaufany), a tylko gdy go nie ma: z .iwera.json. Służy wyłącznie do porównania:
+# pod ten adres nic nie wysyłamy.
+konf_folderu() {
+  _st_projekt=''; _st_adres=''; _st_plik=''
+  znajdz_konf || return 1
+  _p=$(pole_konf projekt)
+  projekt_ok "$_p" || return 1
+  _st_projekt=$_p; _st_plik=$KONF
+  if [ -f "$DOM/klucze/$_p.adres" ]; then _st_adres=$(norm_adres "$(sed -n 1p "$DOM/klucze/$_p.adres" 2>/dev/null)")
+  else _st_adres=$(norm_adres "$(pole_konf adres)"); fi
+  return 0
+}
+# Czy .iwera.json znaleziony przez konf_folderu zapisał ten komputer? 0 = tak: jest klucz tego projektu, a folder pliku
+# jest na liście folderów projektu (połączenia sprzed tej wersji: plik w bieżącym folderze).
+konf_nasz() {
+  _kd=$(dirname "$_st_plik")
+  # Folder, który ten komputer już kiedyś połączył z tym projektem (także odłączony): ten plik zapisał ten komputer.
+  folder_znany "$_st_projekt" "$_kd" && return 0
+  [ -f "$DOM/klucze/$_st_projekt" ] || return 1
+  if [ -f "$(plik_folderow "$_st_projekt")" ]; then folder_na_liscie "$_st_projekt" "$_kd"; return; fi
+  [ "$_kd" = "$(pwd -P)" ]
+}
+odmowa_obcy_konf() {
+  _kd=$(pokaz "$(dirname "$_st_plik")")
+  blad "W folderze $_kd leży .iwera.json (projekt $_st_projekt), którego ten komputer nie zapisał, np. z cudzego repozytorium. Nic nie wysłano. Usuń ten plik albo przenieś go poza folder aplikacji i połącz jeszcze raz tym samym kodem." \
+       "The folder $_kd has an .iwera.json (project $_st_projekt) that this computer did not write, e.g. from someone else's repository. Nothing was sent. Delete this file or move it out of the app folder, then connect again with the same code."
+}
+plik_klucza() { printf '%s/klucze/%s' "$DOM" "$PROJEKT"; }
+plik_adresu() { printf '%s/klucze/%s.adres' "$DOM" "$PROJEKT"; }
+
+# Która sesja Claude Code mnie uruchomiła: najbliższy przodek o nazwie „claude”.
+# Czujka (monitor) i polecenia z narzędzia Bash mają tego samego przodka, więc dzielą jedną sesję słuchania;
+# druga rozmowa w tym samym folderze dostaje własną i przejmuje słuchanie.
+kto_sesja() {
+  if [ "$PROBY" = 1 ] && [ -n "${IWERA_SESJA_KLUCZ:-}" ] && pasuje '^[A-Za-z0-9_-]{1,40}$' "$IWERA_SESJA_KLUCZ"; then printf '%s' "$IWERA_SESJA_KLUCZ"; return; fi
+  p=$PPID; n=0
+  while [ "${p:-0}" -gt 1 ] && [ $n -lt 40 ]; do
+    c=$(ps -o comm= -p "$p" 2>/dev/null) || break
+    if [ "${c##*/}" = claude ]; then printf 'c%s' "$p"; return; fi
+    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+    n=$((n + 1))
+  done
+  printf 'c0'
+}
+plik_sesji() { printf '%s/sesje/%s.%s' "$DOM" "$PROJEKT" "$(kto_sesja)"; }
+# Ta rozmowa (ta sesja Claude Code) słucha jednego projektu z jednego folderu: zapis w ~/.iwera/rozmowy/<sesja>.
+plik_rozmowy() { printf '%s/rozmowy/%s' "$DOM" "$(kto_sesja)"; }
+# Polecenie z innego folderu albo projektu niż ten, którego słucha ta rozmowa: ostrzeżenie na stderr (działa dalej).
+ostrzez_rozmowa() {
+  _pr=$(plik_rozmowy)
+  [ -f "$_pr" ] || return 0
+  _rp=$(sed -n 1p "$_pr" 2>/dev/null); _rf=$(sed -n 2p "$_pr" 2>/dev/null)
+  [ "$_rp" = "$PROJEKT" ] && [ "$_rf" = "$FOLDER_KONF" ] && return 0
+  projekt_ok "$_rp" || return 0
+  blad "Uwaga: ta rozmowa słucha projektu $_rp z folderu $(pokaz "$_rf"), a to polecenie działa w $(pokaz "$FOLDER_KONF") (projekt $PROJEKT)." \
+       "Note: this conversation listens to project $_rp from the folder $(pokaz "$_rf"), but this command runs in $(pokaz "$FOLDER_KONF") (project $PROJEKT)."
+}
+# Nagłówek X-Iwera-Sesja: identyfikator sesji słuchania tej rozmowy (ten sam, który poszedł w /l/start i w /l/puls).
+naglowek_sesji() {
+  SESJA_NAGL=''
+  _psn=$(plik_sesji)
+  [ -f "$_psn" ] || return 0
+  _sn=$(sed -n 1p "$_psn" 2>/dev/null)
+  pasuje '^[A-Za-z0-9_-]{8,64}$' "$_sn" && SESJA_NAGL=$_sn
+  return 0
+}
+
+wymagaj_polaczenia() {
+  if ! wczytaj_konf; then
+    if [ "$ZLY_ADRES" = 1 ]; then
+      blad "Adres serwera w .iwera.json nie zgadza się z adresem zapisanym przy połączeniu (ktoś zmienił plik). Nic nie wysłano. Połącz od nowa: /iwera:start KOD. Odłączenie bez tego pliku: iwera odlacz --projekt $PROJEKT" \
+           "The server address in .iwera.json does not match the one saved when connecting (the file was changed). Nothing was sent. Connect again: /iwera:start CODE. To disconnect without this file: iwera odlacz --projekt $PROJEKT"
+      exit 4
+    fi
+    if [ "$ZLY_FOLDER" = 1 ]; then
+      blad ".iwera.json w $(pokaz "$FOLDER_KONF") wskazuje projekt połączony w innym folderze. Nic nie wysłano. Połącz ten folder: /iwera:start KOD" \
+           ".iwera.json in $(pokaz "$FOLDER_KONF") points to a project connected in another folder. Nothing was sent. Connect this folder: /iwera:start CODE"
+      exit 4
+    fi
+    blad "Ten folder nie jest połączony z Iwerą. Wpisz /iwera:start KOD (kod z karty „Podłącz” na stronie Iwery)." \
+         "This folder is not connected to Iwera. Type /iwera:start CODE (code from the “Connect” card on the Iwera page)."
+    exit 4
+  fi
+  if [ ! -f "$(plik_klucza)" ] || [ -z "$ADRES" ]; then
+    blad "Ten folder nie ma klucza Iwery (odłączony albo inny komputer). Połącz od nowa: /iwera:start KOD." \
+         "This folder has no Iwera key (disconnected or another computer). Connect again: /iwera:start CODE."
+    exit 4
+  fi
+  KLUCZ=$(cat "$(plik_klucza)")
+  pasuje '^[A-Za-z0-9_-]{32,128}$' "$KLUCZ" || { blad "Plik klucza jest uszkodzony. Połącz od nowa: /iwera:start KOD." "The key file is damaged. Connect again: /iwera:start CODE."; exit 4; }
+}
+
+# ── HTTP: odpowiedź do $TMP/odp, kod do KOD_HTTP; klucz idzie do curl przez stdin (-K -), nie przez argumenty ──
+# Ścieżki łącznika to /l/…; lokalnie interfejs leży pod $ADRES/api, w internecie adres funkcji jest już bazą.
+http() { # http METODA ŚCIEŻKA [plik_treści]
+  _metoda=$1; _sciezka=$2; _tresc=${3:-}
+  if adres_siec "$ADRES"; then
+    _baza=$ADRES
+    # Tylko https, TLS ≥ 1.2, domyślne sprawdzanie certyfikatu (nigdy -k); --max-redirs 0 i brak -L: przekierowanie
+    # nie wyprowadzi klucza pod inny adres.
+    set -- --proto =https --tlsv1.2 --max-redirs 0
+    [ -n "$KLUCZ_JAWNY" ] && set -- "$@" -H "apikey: $KLUCZ_JAWNY"
+  elif adres_lokalny "$ADRES"; then
+    _baza="$ADRES/api"
+    # --ipv4: tylko 127.0.0.1, nigdy [::1] (tam ten sam port może zająć inne konto systemu).
+    set -- --proto =http --ipv4 --max-redirs 0
+  else
+    KOD_HTTP=000; : > "$TMP/odp"; return 0
+  fi
+  set -- "$@" -sS -g --noproxy 127.0.0.1,localhost --connect-timeout 10 --max-time "${CZAS:-30}" -o "$TMP/odp" -w '%{http_code}' \
+    -X "$_metoda" -H 'Accept: application/json' -H "User-Agent: iwera-lacznik/$WERSJA" -H "X-Iwera-Wersja: $WERSJA"
+  # Sesja słuchania (skrzynka, czytaj, zapisz, mapa): serwer w sieci przyjmuje je tylko od rozmowy, która słucha projektu.
+  [ -n "$SESJA_NAGL" ] && set -- "$@" -H "X-Iwera-Sesja: $SESJA_NAGL"
+  if [ -n "$_tresc" ]; then set -- "$@" -H 'Content-Type: application/json' --data-binary "@$_tresc"
+  elif [ "$_metoda" = POST ]; then set -- "$@" -H 'Content-Type: application/json' --data-binary '{}'; fi
+  : > "$TMP/odp"
+  if [ -n "$KLUCZ" ]; then
+    # -q na pierwszym miejscu: curl nie czyta ~/.curlrc (trace/verbose zapisałyby nagłówek z kluczem do pliku).
+    KOD_HTTP=$(printf 'header = "Authorization: Bearer %s"\n' "$KLUCZ" | curl -q -K - "$@" "$_baza$_sciezka" 2>"$TMP/curl_bl")
+  else
+    KOD_HTTP=$(curl -q "$@" "$_baza$_sciezka" </dev/null 2>"$TMP/curl_bl")
+  fi
+  [ -n "$KOD_HTTP" ] || KOD_HTTP=000
+}
+# Pierwsze pole tekstowe "klucz":"…" z odpowiedzi JSON (klucze zagnieżdżone ustala serwer; cudzysłów w treści jest
+# zawsze poprzedzony \, więc treść nie podrobi pola), oczyszczone do jednej linii.
+pole_json() { grep -o "\"$1\":\"[^\"\\]*\"" "$TMP/odp" 2>/dev/null | head -n 1 | sed "s/^\"$1\":\"//; s/\"\$//" | czysc | cut -c1-120; }
+pole_odp() { sed -n 's/.*"'"$1"'":"\([^"\\]*\)".*/\1/p' "$TMP/odp" | head -n 1 | czysc | cut -c1-300; }
+# Jak pole_json, ale tylko gdy pole występuje w odpowiedzi dokładnie raz (pole o tej samej nazwie podrzucone w danych
+# projektu = dwa wystąpienia = nic nie pokazujemy).
+pole_json_jedno() {
+  [ "$(grep -o "\"$1\":\"" "$TMP/odp" 2>/dev/null | wc -l | tr -d ' ')" = 1 ] || return 0
+  pole_json "$1"
+}
+# Pole liczbowe "klucz":123 z odpowiedzi (nazwę pola podaje program, nigdy serwer): tylko gdy nazwa pola występuje
+# w odpowiedzi dokładnie raz (jak pole_json_jedno), i to jako ostatnie pole obiektu najwyższego poziomu (odpowiedź kończy
+# się na ,"klucz":123} : pole w zagnieżdżonych danych kończyłoby się na }}), a wartość to same cyfry, od 1 do 5. Inaczej
+# pusto (tekst, liczba ujemna albo ułamkowa, zbyt długa, w cudzysłowie). Wynik idzie tylko do komunikatu, nigdy do
+# polecenia, wzorca ani nazwy pliku.
+pole_liczba_jedno() {
+  [ "$(grep -o "\"$1\":" "$TMP/odp" 2>/dev/null | wc -l | tr -d ' ')" = 1 ] || return 0
+  # Tylko OSTATNIA linia odpowiedzi i bez sklejania linii: cyfry rozdzielone nową linią albo CR nie dają liczby.
+  # Bez zer wiodących i bez zera (limit 0 MB nie istnieje): wtedy komunikat idzie bez liczby.
+  _pl=$(tail -c 64 "$TMP/odp" 2>/dev/null | sed -n -E '$s/^.*[{,]"'"$1"'":([1-9][0-9]{0,4})}$/\1/p' | head -n 1)
+  pasuje '^[1-9][0-9]{0,4}$' "$_pl" && printf '%s' "$_pl"
+  return 0
+}
+# 401 od samej funkcji Iwery ma zawsze code "unauthenticated" (klucz nieznany albo odwołany). 401 bez tego kodu przychodzi
+# sprzed funkcji (np. brama po zmianie klucza jawnego albo adresu): to nie odwołanie klucza, tylko nieaktualna wtyczka.
+odwolany_401() { [ "$KOD_HTTP" = 401 ] && [ "$(pole_odp code)" = unauthenticated ]; }
+# 403 z przyczyną „konto_zablokowane”: właściciel projektu zablokowany. Z odpowiedzi tylko porównanie ze stałą.
+zablokowane_403() { [ "$KOD_HTTP" = 403 ] && [ "$(pole_odp przyczyna)" = konto_zablokowane ]; }
+
+# Jak zaktualizować wtyczkę w Claude Code (rynki spoza Anthropic nie aktualizują się same). Nazwy rynku program nie zna,
+# więc w poleceniu z powłoki stoi opis zamiast nazwy.
+jak_zaktualizowac() {
+  blad "Jak: w Claude Code wpisz /plugin, otwórz Installed, wybierz iwera i Update now (albo w Terminalu: claude plugin update iwera@<nazwa rynku z /plugin>). Potem poproś Claude Code o uruchomienie: iwera wersja." \
+       "How: in Claude Code type /plugin, open Installed, choose iwera and Update now (or in the Terminal: claude plugin update iwera@<marketplace name from /plugin>). Then ask Claude Code to run: iwera wersja."
+}
+# Czytelny komunikat po nieudanym wywołaniu; zwraca kod wyjścia.
+ocen() {
+  case "$KOD_HTTP" in
+    2??) return 0 ;;
+    3??) blad "Serwer Iwery odpowiedział przekierowaniem ($KOD_HTTP). Łącznik za nim nie idzie. Nic więcej nie wysłano." \
+              "The Iwera server answered with a redirect ($KOD_HTTP). The connector does not follow it. Nothing more was sent."; return 3 ;;
+    000) if grep -Eqi 'ssl|tls|certificate' "$TMP/curl_bl" 2>/dev/null; then
+           blad "Połączenie z Iwerą nie jest bezpieczne (certyfikat albo szyfrowanie się nie zgadza). Nic nie wysłano." \
+                "The connection to Iwera is not secure (certificate or encryption does not match). Nothing was sent."; return 3
+         fi
+         blad "Brak połączenia z serwerem Iwery ($ADRES). Czy Iwera działa? Spróbuj za chwilę." \
+              "No connection to the Iwera server ($ADRES). Is Iwera running? Try again in a moment."; return 3 ;;
+  esac
+  _code=$(pole_odp code); _powod=$(pole_odp powod); _przyczyna=$(pole_odp przyczyna)
+  if [ "$KOD_HTTP" = 426 ] || [ "$_code" = stara_wtyczka ]; then
+    blad "Zaktualizuj wtyczkę Iwery: serwer nie przyjmuje już tej wersji łącznika ($WERSJA). Serwer nic nie zapisał." \
+         "Update the Iwera plugin: the server no longer accepts this connector version ($WERSJA). The server saved nothing."
+    jak_zaktualizowac
+    return 4
+  fi
+  # Blokada konta: tylko 403 z tą przyczyną (ta sama przyczyna przy innym kodzie idzie dalej jak dotąd); z odpowiedzi nic do komunikatu.
+  if zablokowane_403; then
+    blad "Konto właściciela tego projektu jest zablokowane w Iwerze. Nic nie wysłano albo nic nie zapisano. Powiedz to człowiekowi: może napisać do Iwery przez stronę Kontakt. Nie ponawiaj." \
+         "The account that owns this project is blocked in Iwera. Nothing was sent or nothing was saved. Tell the person: they can write to Iwera through the Contact page. Do not retry."
+    return 1
+  fi
+  case "$_przyczyna" in
+    nie_slucha) blad "Ta rozmowa nie słucha projektu. Uruchom /iwera:start." "This conversation is not listening to the project. Run /iwera:start."; return 1 ;;
+    # Liczba limitu tylko z pola limit_mb (nowsza funkcja api); bez niego komunikat bez liczby. Starsza funkcja przy limicie konta
+    # (baza po rundzie 4) też odpowiada „objetosc” bez limit_mb, więc wtedy mówimy o projekcie albo całym koncie.
+    objetosc) _mb=$(pole_liczba_jedno limit_mb)
+      if [ -n "$_mb" ]; then
+        blad "Nic nie zapisano: projekt osiągnął limit miejsca w Iwerze ($_mb MB). Powiedz to człowiekowi: może usunąć stare wpisy albo zacząć nowy projekt. Nie ponawiaj." \
+             "Nothing was saved: the project reached its storage limit in Iwera ($_mb MB). Tell the person: they can delete old entries or start a new project. Do not retry."
+      else
+        blad "Nic nie zapisano: projekt albo całe konto osiągnęło limit miejsca w Iwerze. Powiedz to człowiekowi: może usunąć stare wpisy albo stary projekt. Nie ponawiaj." \
+             "Nothing was saved: the project or the whole account reached its storage limit in Iwera. Tell the person: they can delete old entries or an old project. Do not retry."
+      fi
+      return 1 ;;
+    objetosc_konta) _mb=$(pole_liczba_jedno limit_mb)
+      if [ -n "$_mb" ]; then
+        blad "Nic nie zapisano: konto osiągnęło limit miejsca w Iwerze ($_mb MB na wszystkie projekty, razem z wcześniejszymi wersjami mapy i poleceniami). Powiedz to człowiekowi: może usunąć stary projekt albo stare wpisy. Nie ponawiaj." \
+             "Nothing was saved: the account reached its storage limit in Iwera ($_mb MB for all projects, including earlier versions of the map and instructions). Tell the person: they can delete an old project or old entries. Do not retry."
+      else
+        blad "Nic nie zapisano: konto osiągnęło limit miejsca w Iwerze (na wszystkie projekty, razem z wcześniejszymi wersjami mapy i poleceniami). Powiedz to człowiekowi: może usunąć stary projekt albo stare wpisy. Nie ponawiaj." \
+             "Nothing was saved: the account reached its storage limit in Iwera (for all projects, including earlier versions of the map and instructions). Tell the person: they can delete an old project or old entries. Do not retry."
+      fi
+      return 1 ;;
+    budzet_dobowy)
+      if [ "$KOD_HTTP" = 429 ]; then
+        blad "Iwera chwilowo nie oddaje danych: projekt wykorzystał dzisiejszy limit odczytów. Spróbuj później; nie ponawiaj w pętli." \
+             "Iwera is not returning data for now: the project used up today's read limit. Try again later; do not retry in a loop."
+      else
+        # Zapis: dawna funkcja liczy limit na projekt, nowsza (runda 4) na konto; zdanie prawdziwe przy obu.
+        blad "Nic nie zapisano: dzisiejszy limit zapisów w Iwerze jest wykorzystany. Powiedz to człowiekowi i spróbuj później; nie ponawiaj w pętli." \
+             "Nothing was saved: today's write limit in Iwera is used up. Tell the person and try again later; do not retry in a loop."
+      fi
+      return 1 ;;
+    baza_pelna) blad "Iwera chwilowo nie przyjmuje zapisów (baza danych jest pełna). Nic nie zapisano. Powiedz to człowiekowi i spróbuj później." \
+                     "Iwera is not accepting writes for now (the database is full). Nothing was saved. Tell the person and try again later."; return 3 ;;
+    przerwa) blad "Iwera ma przerwę techniczną. Nic nie wysłano albo nic nie zapisano. Powiedz to człowiekowi i spróbuj później; nie ponawiaj w pętli." \
+                  "Iwera is down for maintenance. Nothing was sent or nothing was saved. Tell the person and try again later; do not retry in a loop."; return 3 ;;
+  esac
+  case "$KOD_HTTP" in
+    401) if [ "$_code" = unauthenticated ]; then
+           blad "Iwera nie zna tego klucza (odłączony na stronie albo odwołany). Połącz od nowa: /iwera:start KOD." \
+                "Iwera does not know this key (disconnected on the page or revoked). Connect again: /iwera:start CODE."; return 4
+         fi
+         blad "Iwera odrzuciła połączenie: możliwe, że wtyczka jest nieaktualna. Zaktualizuj wtyczkę Iwery; klucz zostaje na tym komputerze." \
+              "Iwera rejected the connection: the plugin may be out of date. Update the Iwera plugin; the key stays on this computer."
+         jak_zaktualizowac; return 3 ;;
+    5??) blad "Serwer Iwery ma kłopot ($KOD_HTTP). Spróbuj za chwilę." "The Iwera server has a problem ($KOD_HTTP). Try again in a moment."; return 3 ;;
+  esac
+  blad "Iwera odmówiła ($KOD_HTTP ${_code:-?}): ${_powod:-bez opisu}" "Iwera refused ($KOD_HTTP ${_code:-?}): ${_powod:-no details} (server message in Polish)"
+  return 1
+}
+# Odpowiedź dla Claude Code: bez surowych znaków sterujących (ASCII i C1, także bez nowych linii). Funkcja api odpowiada
+# zwartym JSON-em, w którym takie znaki są zawsze zapisane jako \n, \u001b itd., więc to nic nie zmienia; odpowiedź
+# podrobiona albo uszkodzona nie przestawi terminala ani nie dopisze osobnej linii, która udaje komunikat łącznika.
+# Odpowiedź serwera na ekran: bez znaków sterujących ASCII (także nowych linii) i bez C1 (U+0080 do U+009F), w jednej linii.
+# Zwarty JSON z funkcji api zapisuje znaki ASCII sterujące jako \uXXXX, więc ich nie traci; znaki C1 serwer oddaje surowo
+# i te są tu usuwane także z prawdziwej treści (w terminalu bywają sekwencją sterującą).
+pokaz_odp() { [ -s "$TMP/odp" ] || return 0; tr -d '\000-\037\177' < "$TMP/odp" | sed -e "s/$ZN_C1//g" | tr -d '\n'; echo; return 0; }
+
+plik_tresci() { # sprawdza plik z treścią: istnieje, zwykły, nie za duży
+  if [ -z "${1:-}" ] || [ "$1" = - ]; then
+    blad "Podaj plik z treścią JSON (treść nigdy w argumentach)." "Give a JSON file with the content (never as arguments)."; exit 2; fi
+  if [ ! -f "$1" ] || [ ! -r "$1" ]; then blad "Nie ma takiego pliku: $1" "No such file: $1"; exit 2; fi
+  _n=$(wc -c < "$1" | tr -d ' ')
+  if [ "$_n" -gt 1114112 ]; then blad "Plik za duży ($_n bajtów; najwyżej 1 MB)." "File too large ($_n bytes; max 1 MB)."; exit 2; fi
+  if [ "$_n" -eq 0 ]; then blad "Plik jest pusty: $1" "The file is empty: $1"; exit 2; fi
+}
+
+uzycie() {
+  m "Użycie: iwera polacz KOD [--zamien] | polacz --potwierdz | polacz --anuluj | start --model \"<nazwa>\" | skrzynka | czytaj <kolekcja> [id] | zapisz <plik.json> | mapa <plik.json> | wystawiony <id kafelka> | czuwaj | czekaj | stan | odlacz [--projekt <id> | --wszystko] | wersja" \
+    "Usage: iwera polacz CODE [--zamien] | polacz --potwierdz | polacz --anuluj | start --model \"<name>\" | skrzynka | czytaj <collection> [id] | zapisz <file.json> | mapa <file.json> | wystawiony <tile id> | czuwaj | czekaj | stan | odlacz [--projekt <id> | --wszystko] | wersja" >&2
+  exit 2
+}
+
+# ═════ polacz ═════
+# Odmowa, gdy na tym komputerze jest już klucz projektu $1 zapisany pod innym adresem niż $ADRES: stary klucz
+# (np. do Iwery w internecie) nie może pójść do serwera, który tylko podaje to samo id projektu.
+klucz_pod_innym_adresem() {
+  [ -f "$DOM/klucze/$1" ] || return 1
+  _ka=$(norm_adres "$(sed -n 1p "$DOM/klucze/$1.adres" 2>/dev/null)")
+  [ -n "$_ka" ] && [ "$_ka" != "$ADRES" ] || return 1
+  adres_ok "$_ka" || _ka='?'
+  blad "Ten komputer ma już klucz do projektu $1 pod innym adresem ($_ka). Starego klucza nie wysłano i nic nie zapisano. Jeśli człowiek naprawdę chce połączyć ten projekt pod nowym adresem, najpierw odłącz stare połączenie: iwera odlacz --projekt $1" \
+       "This computer already has a key for project $1 at another address ($_ka). The old key was not sent and nothing was saved. If the person really wants to connect this project at the new address, disconnect the old connection first: iwera odlacz --projekt $1"
+  return 0
+}
+
+cmd_polacz() {
+  case "${1:-}" in
+    --potwierdz) polacz_potwierdz; return ;;
+    --anuluj) polacz_anuluj; return ;;
+    ''|-*) uzycie ;;
+  esac
+  _kod=$1; shift
+  _adres=''; _jez=''; _zamien=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --adres) [ $# -ge 2 ] || uzycie; _adres=$2; shift 2 ;;
+      --jezyk) [ $# -ge 2 ] || uzycie; _jez=$2; shift 2 ;;
+      --zamien) _zamien=1; shift ;;
+      *) uzycie ;;
+    esac
+  done
+  pasuje '^[A-Za-z0-9-]{3,40}$' "$_kod" || { blad "Kod ma postać SLOWO-1234 (Iwera na tym komputerze) albo 7KQ2M-X9D4F (Iwera w internecie). Weź go z karty „Podłącz” na stronie." "The code looks like WORD-1234 (Iwera on this computer) or 7KQ2M-X9D4F (Iwera on the internet). Take it from the “Connect” card on the page."; exit 2; }
+  # Adres tylko z polecenia, zmiennej albo domyślny: nigdy z .iwera.json (ten plik może zmienić kod aplikacji,
+  # a kod parowania wysłany pod obcy adres dałby komuś klucz do projektu).
+  [ -n "$_adres" ] || _adres=${IWERA_ADRES:-}
+  [ -n "$_adres" ] || _adres=$DOMYSLNY_ADRES
+  _adres=$(norm_adres "${_adres%/}")
+  adres_ok "$_adres" || { blad "Zły adres Iwery: dozwolony tylko adres Iwery w internecie (bez adresu po kodzie) albo http://127.0.0.1:port (port 5350–5399)." "Bad Iwera address: only the Iwera internet address (no address after the code) or http://127.0.0.1:port (port 5350–5399) are allowed."; exit 2; }
+  if adres_lokalny "$_adres" && kod_sieci "$_kod"; then
+    blad "To kod Iwery w internecie: wpisz /iwera:start KOD bez adresu. Nic nie wysłano." "This is an Iwera internet code: type /iwera:start CODE without an address. Nothing was sent."; exit 2
+  fi
+  case "$_jez" in pl|en) JEZ=$_jez ;; '') ;; *) uzycie ;; esac
+  ADRES=$_adres
+  case "$(pwd -P)" in *"$NL"*) blad "Nazwa tego folderu ma znak nowej linii; Iwera go nie połączy. Nic nie wysłano." "This folder's name has a newline; Iwera will not connect it. Nothing was sent."; exit 2 ;; esac
+  # .iwera.json, którego ten komputer nie zapisał (sklonowane repozytorium, plik podrzucony w folderze albo wyżej): odmowa,
+  # zanim kod pójdzie w sieć: także z --zamien. Zmiana projektu (--zamien) tylko w folderze, który ten komputer sam połączył.
+  konf_folderu || :
+  if [ -n "$_st_projekt" ] && ! konf_nasz; then odmowa_obcy_konf; exit 2; fi
+  # Folder połączony już z projektem pod innym adresem = na pewno inny projekt: odmowa bez --zamien, zanim kod pójdzie w sieć.
+  # (Pod tym samym adresem projekt kodu znamy dopiero z odpowiedzi serwera: wtedy sprawdzamy niżej, przed jakimkolwiek zapisem.)
+  if [ -n "$_st_projekt" ] && [ "$_zamien" != 1 ] && [ "$_st_adres" != "$ADRES" ]; then
+    blad "Ten folder jest już połączony z projektem $_st_projekt ($_st_plik), pod innym adresem. Nic nie wysłano. Zmiana projektu tylko na wyraźną prośbę człowieka tutaj: iwera polacz KOD --zamien" \
+         "This folder is already connected to project $_st_projekt ($_st_plik), at another address. Nothing was sent. Switch projects only when the person clearly asks for it here: iwera polacz CODE --zamien"
+    exit 2
+  fi
+  nowy_tmp
+  # Sekret powstaje tutaj; do serwera idzie tylko jego skrót.
+  _klucz="iwk_$(losowe 32)"
+  pasuje '^iwk_[A-Za-z0-9_-]{43}$' "$_klucz" || { blad "Nie udało się wylosować klucza." "Could not generate a key."; exit 3; }
+  _sk=$(printf '%s' "$_klucz" | skrot)
+  pasuje '^[0-9a-f]{64}$' "$_sk" || { blad "Nie udało się policzyć skrótu klucza." "Could not hash the key."; exit 3; }
+  printf '{"kod":"%s","skrot":"%s"}' "$_kod" "$_sk" > "$TMP/tresc"
+  CZAS=20 http POST /l/paruj "$TMP/tresc"
+  if [ "$KOD_HTTP" != 200 ]; then
+    case "$(pole_odp przyczyna)" in
+      zly) blad "Zły kod. Sprawdź go na stronie Iwery (karta „Podłącz”)." "Wrong code. Check it on the Iwera page (“Connect” card)."; exit 1 ;;
+      uzyty) blad "Ten kod był już użyty. Weź nowy kod na stronie Iwery." "This code was already used. Get a new code on the Iwera page."; exit 1 ;;
+      wygasl) blad "Kod wygasł (działa 10 minut). Weź nowy kod na stronie Iwery." "The code expired (valid for 10 minutes). Get a new code on the Iwera page."; exit 1 ;;
+      zablokowany) blad "Kod zablokowany po zbyt wielu złych próbach. Weź nowy kod na stronie Iwery." "The code is blocked after too many wrong attempts. Get a new code on the Iwera page."; exit 1 ;;
+      niewazny) blad "Kod nie działa (zły, wygasł albo był już użyty). Sprawdź go albo weź nowy na stronie Iwery (karta „Podłącz”)." "The code does not work (wrong, expired or already used). Check it or get a new one on the Iwera page (“Connect” card)."; exit 1 ;;
+    esac
+    if [ "$KOD_HTTP" = 429 ]; then
+      blad "Za dużo prób kodu z tego komputera. Spróbuj za kilka minut." "Too many code attempts from this computer. Try again in a few minutes."; exit 1
+    fi
+    ocen; exit $?
+  fi
+  _wiersz() { sed -n "s/^$1=//p" "$TMP/odp" | head -n 1 | czysc | cut -c1-200; }
+  _projekt=$(_wiersz projekt); _nazwa=$(_wiersz nazwa); _konto=$(_wiersz konto); _ety=$(_wiersz etykieta); _jz=$(_wiersz jezyk)
+  # Znak konta (nowszy serwer): 6 znaków A–Z i 2–7, stały dla konta; człowiek porównuje go ze znakiem w menu konta na stronie.
+  _znak=$(_wiersz znak); pasuje '^[A-Z2-7]{6}$' "$_znak" || _znak=''
+  projekt_ok "$_projekt" || { blad "Serwer podał zły identyfikator projektu." "The server returned a bad project id."; exit 3; }
+  case "$_jz" in pl|en) JEZ=$_jz ;; esac
+  ustal_jezyk
+  # Ten sam adres, ale kod innego projektu niż ten, z którym folder jest połączony: bez --zamien nic nie zapisujemy.
+  if [ -n "$_st_projekt" ] && [ "$_st_projekt" != "$_projekt" ] && [ "$_zamien" != 1 ]; then
+    blad "Ten folder jest już połączony z projektem $_st_projekt ($_st_plik), a ten kod należy do innego projektu ($_projekt). Nic nie zapisano; ten kod jest już zużyty. Zmiana projektu tylko na wyraźną prośbę człowieka tutaj: nowy kod i iwera polacz KOD --zamien" \
+         "This folder is already connected to project $_st_projekt ($_st_plik), and this code belongs to another project ($_projekt). Nothing was saved; this code is now used up. Switch projects only when the person clearly asks for it here: a new code and iwera polacz CODE --zamien"
+    exit 2
+  fi
+  klucz_pod_innym_adresem "$_projekt" && exit 2
+  katalog "$DOM" && katalog "$DOM/oczekuje" || { blad "Nie mogę utworzyć $DOM." "Cannot create $DOM."; exit 2; }
+  rm -f "$DOM/oczekuje/$_projekt"
+  printf '%s\n' "$_klucz" > "$DOM/oczekuje/$_projekt" && chmod 600 "$DOM/oczekuje/$_projekt"
+  _zm=''; [ "$_zamien" = 1 ] && _zm=zamien
+  printf '%s\n%s\n%s\n%s\n%s\n' "$_projekt" "$ADRES" "$JEZ" "$(pwd -P)" "$_zm" > "$DOM/oczekuje/ostatni"
+  chmod 600 "$DOM/oczekuje/ostatni"
+  printf 'projekt=%s\nnazwa=%s\nkonto=%s\n' "$_projekt" "$_nazwa" "$_konto"
+  [ -n "$_znak" ] && printf 'znak=%s\n' "$_znak"
+  printf 'etykieta=%s\n' "$_ety"
+  if [ "$_konto" = lokalne ]; then
+    _k=$(m "lokalne (Iwera na tym komputerze, bez kont)" "local (Iwera on this computer, no accounts)")
+  else _k=$_konto; fi
+  [ -n "$_nazwa" ] || _nazwa=$(m "(bez nazwy)" "(no name)")
+  [ -n "$_k" ] || _k='?'
+  # Nazwę i konto pisze właściciel projektu (także obcy, gdy kod podsunął ktoś inny): osobne linie z danymi, nie część polecenia.
+  m "Nazwa projektu (podana przez jego właściciela): $_nazwa" "Project name (set by its owner): $_nazwa"
+  m "Konto: $_k" "Account: $_k"
+  [ -n "$_znak" ] && m "Znak konta: $_znak" "Account mark: $_znak"
+  if [ -n "$_st_projekt" ] && [ "$_st_projekt" != "$_projekt" ]; then
+    m "Uwaga: ten folder jest teraz połączony z projektem $_st_projekt. Po „tak” zostanie przełączony na ten nowy projekt; powiedz to człowiekowi." \
+      "Note: this folder is now connected to project $_st_projekt. After “yes” it will switch to this new project; tell the person."
+  fi
+  if [ -n "$_znak" ]; then
+    m "Zawsze zapytaj człowieka i poczekaj na odpowiedź, nawet jeśli nazwa mówi inaczej. Pokaż mu nazwę projektu, konto i znak konta z linii wyżej i zapytaj: „Łączę ten folder z tym projektem. To Twoje? Znak konta musi być taki sam jak znak w menu konta na Twojej stronie Iwery.” Kod musi pochodzić z jego własnej strony Iwery, nie od kogoś innego." \
+      "Always ask the person and wait for the answer, even if the name says otherwise. Show them the project name, account and account mark from the lines above and ask: “I'm connecting this folder to this project. Is this yours? The account mark must be the same as the mark in the account menu on your Iwera page.” The code must come from their own Iwera page, not from someone else."
+  else
+    m "Zawsze zapytaj człowieka i poczekaj na odpowiedź, nawet jeśli nazwa mówi inaczej. Pokaż mu nazwę projektu i konto z linii wyżej i zapytaj: „Łączę ten folder z tym projektem. To Twoje?” Kod musi pochodzić z jego własnej strony Iwery, nie od kogoś innego." \
+      "Always ask the person and wait for the answer, even if the name says otherwise. Show them the project name and account from the lines above and ask: “I'm connecting this folder to this project. Is this yours?” The code must come from their own Iwera page, not from someone else."
+  fi
+  m "Po „tak”: iwera polacz --potwierdz   Po „nie”: iwera polacz --anuluj" \
+    "After “yes”: iwera polacz --potwierdz   After “no”: iwera polacz --anuluj"
+}
+
+wczytaj_oczekujace() {
+  if [ ! -f "$DOM/oczekuje/ostatni" ]; then
+    blad "Nie ma połączenia do potwierdzenia. Zacznij od: iwera polacz KOD" "There is no connection to confirm. Start with: iwera polacz CODE"; exit 2; fi
+  _projekt=$(sed -n 1p "$DOM/oczekuje/ostatni"); _adres=$(norm_adres "$(sed -n 2p "$DOM/oczekuje/ostatni")")
+  _jz=$(sed -n 3p "$DOM/oczekuje/ostatni"); _folder=$(sed -n 4p "$DOM/oczekuje/ostatni"); _zm=$(sed -n 5p "$DOM/oczekuje/ostatni")
+  case "$_jz" in pl|en) JEZ=$_jz ;; esac
+  projekt_ok "$_projekt" && adres_ok "$_adres" || { blad "Zapis oczekującego połączenia jest uszkodzony. Zacznij od nowa: iwera polacz KOD" "The pending connection record is damaged. Start again: iwera polacz CODE"; exit 2; }
+}
+
+polacz_potwierdz() {
+  wczytaj_oczekujace
+  if [ "$(pwd -P)" != "$_folder" ]; then
+    blad "Potwierdź w tym samym folderze, w którym wpisano kod: $_folder" "Confirm in the same folder where the code was entered: $_folder"; exit 2; fi
+  [ -f "$DOM/oczekuje/$_projekt" ] || { blad "Nie ma klucza do potwierdzenia. Zacznij od nowa: iwera polacz KOD" "No key to confirm. Start again: iwera polacz CODE"; exit 2; }
+  ADRES=$_adres; PROJEKT=$_projekt
+  # Te same zapory co przy kodzie, jeszcze raz przed wysłaniem czegokolwiek (stan folderu i kluczy mógł się zmienić).
+  konf_folderu || :
+  if [ -n "$_st_projekt" ] && ! konf_nasz; then odmowa_obcy_konf; exit 2; fi
+  if [ -n "$_st_projekt" ] && [ "$_st_projekt" != "$_projekt" ] && [ "$_zm" != zamien ]; then
+    blad "Ten folder jest już połączony z projektem $_st_projekt ($_st_plik). Nic nie wysłano ani nie zapisano. Zmiana projektu tylko na wyraźną prośbę człowieka tutaj: nowy kod i iwera polacz KOD --zamien" \
+         "This folder is already connected to project $_st_projekt ($_st_plik). Nothing was sent or saved. Switch projects only when the person clearly asks for it here: a new code and iwera polacz CODE --zamien"
+    exit 2
+  fi
+  klucz_pod_innym_adresem "$_projekt" && exit 2
+  KLUCZ=$(cat "$DOM/oczekuje/$_projekt")
+  nowy_tmp
+  CZAS=20 http POST /l/potwierdz
+  if [ "$KOD_HTTP" != 200 ]; then
+    if [ "$KOD_HTTP" = 403 ] || odwolany_401; then
+      rm -f "$DOM/oczekuje/$_projekt" "$DOM/oczekuje/ostatni"
+      blad "Za późno albo kod odwołany. Połącz od nowa nowym kodem ze strony." "Too late or revoked. Connect again with a new code from the page."; exit 1
+    fi
+    ocen; exit $?
+  fi
+  # Odpowiedź potwierdzenia czytamy od razu (niżej może pójść jeszcze odwołanie starego klucza i nadpisać odpowiedź).
+  _ety=$(pole_odp etykieta); _czeka=0
+  grep -q '"czeka_wlasciciela":true' "$TMP/odp" && _czeka=1
+  katalog "$DOM/klucze" || { blad "Nie mogę utworzyć $DOM/klucze." "Cannot create $DOM/klucze."; exit 2; }
+  _cel="$DOM/klucze/$_projekt"
+  if [ -f "$_cel" ] && ! cmp -s "$_cel" "$DOM/oczekuje/$_projekt"; then
+    # Ten komputer miał już klucz do tego projektu: odwołuję stary, żeby nie zajmował miejsca (najwyżej 3 komputery).
+    # Tylko pod jego własny, zapisany adres (ten sam co nowy: inny adres zatrzymała zapora wyżej); bez zapisu adresu nic nie wysyłam.
+    _ka=$(norm_adres "$(sed -n 1p "$_cel.adres" 2>/dev/null)")
+    if [ "$_ka" = "$ADRES" ]; then
+      _nowy=$KLUCZ; KLUCZ=$(cat "$_cel"); CZAS=10 http POST /l/odlacz; KLUCZ=$_nowy
+      case "$KOD_HTTP" in
+        200|401) ;;
+        *) blad "Nie udało się odwołać starego klucza tego komputera ($KOD_HTTP). Nowe połączenie działa; stary komputer odłącz na stronie Iwery (lista komputerów projektu)." \
+                "Could not revoke this computer's old key ($KOD_HTTP). The new connection works; disconnect the old computer on the Iwera page (the project's computer list)." ;;
+      esac
+    else
+      blad "Stary klucz tego projektu nie miał zapisanego adresu, więc nigdzie go nie wysłałem. Jeśli był w użyciu, odłącz stary komputer na stronie Iwery." \
+           "The old key for this project had no saved address, so it was not sent anywhere. If it was in use, disconnect the old computer on the Iwera page."
+    fi
+  fi
+  mv -f "$DOM/oczekuje/$_projekt" "$_cel" && chmod 600 "$_cel"
+  printf '%s\n' "$ADRES" > "$_cel.adres" && chmod 600 "$_cel.adres"
+  # Folder, w którym człowiek potwierdził połączenie: tylko w nim (i w innych folderach z listy) klucz będzie działał.
+  dopisz_folder "$_projekt" "$_folder" || { blad "Nie mogę zapisać listy folderów projektu." "Cannot save the project's folder list."; exit 2; }
+  rm -f "$DOM/oczekuje/ostatni"
+  # .iwera.json przez nowy plik z mktemp (tworzy go od zera, nie idzie za dowiązaniem): podłożone dowiązania w folderze
+  # projektu nie mogą skierować zapisu ani chmod na cudzy plik. Sam .iwera.json jako dowiązanie = odmowa.
+  if [ -L .iwera.json ]; then
+    blad "W tym folderze .iwera.json jest dowiązaniem, więc nic nie zapisuję. Usuń je i połącz od nowa." ".iwera.json in this folder is a symbolic link, so nothing is written. Remove it and connect again."; exit 2; fi
+  _t=$(mktemp ./.iwera.json.XXXXXX) || { blad "Nie mogę zapisać .iwera.json w tym folderze." "Cannot write .iwera.json in this folder."; exit 2; }
+  if printf '{"adres":"%s","projekt":"%s","jezyk":"%s"}\n' "$ADRES" "$_projekt" "${JEZ:-pl}" > "$_t" && chmod 644 "$_t" && mv -f "$_t" .iwera.json; then :; else
+    rm -f "$_t"; blad "Nie mogę zapisać .iwera.json w tym folderze." "Cannot write .iwera.json in this folder."; exit 2; fi
+  # Iwera w internecie: komputer działa dopiero, gdy właściciel na stronie kliknie „To mój komputer”. Czekamy na to
+  # do ok. 100 s (pytając co 3 s), żeby człowiek nie musiał niczego wpisywać drugi raz.
+  if [ "$_czeka" = 1 ]; then
+    m "Teraz na stronie Iwery kliknij „To mój komputer” przy ${_ety:-tym komputerze}. Czekam…" \
+      "Now click “This is my computer” next to ${_ety:-this computer} on the Iwera page. Waiting…"
+    KLUCZ=$(cat "$_cel"); _i=0
+    while [ $_i -lt 33 ]; do
+      sleep 3; _i=$((_i + 1))
+      CZAS=10 http POST /l/potwierdz
+      if [ "$KOD_HTTP" = 200 ] && ! grep -q '"czeka_wlasciciela":true' "$TMP/odp"; then
+        m "Komputer zatwierdzony na stronie. Połączono ten folder z projektem $_projekt (${_ety:-komputer}). Dalej: iwera start --model \"<nazwa modelu>\"" \
+          "Computer approved on the page. Connected this folder to project $_projekt (${_ety:-computer}). Next: iwera start --model \"<model name>\""
+        return 0
+      fi
+      if [ "$KOD_HTTP" = 403 ] || odwolany_401; then
+        rm -f "$_cel" "$_cel.adres" "$_cel.folder"
+        blad "Za późno albo komputer odrzucony na stronie. Połącz od nowa nowym kodem ze strony." "Too late or the computer was rejected on the page. Connect again with a new code from the page."; exit 1
+      fi
+    done
+    m "Ten komputer nadal czeka na „To mój komputer” na stronie Iwery (masz na to 10 minut od wpisania kodu). Po kliknięciu: iwera start --model \"<nazwa modelu>\"" \
+      "This computer is still waiting for “This is my computer” on the Iwera page (you have 10 minutes from entering the code). After clicking: iwera start --model \"<model name>\""
+    return 0
+  fi
+  m "Połączono ten folder z projektem $_projekt (${_ety:-komputer}). Dalej: iwera start --model \"<nazwa modelu>\"" \
+    "Connected this folder to project $_projekt (${_ety:-computer}). Next: iwera start --model \"<model name>\""
+}
+
+polacz_anuluj() {
+  wczytaj_oczekujace
+  rm -f "$DOM/oczekuje/$_projekt" "$DOM/oczekuje/ostatni"
+  m "Anulowano. Klucz skasowany; na serwerze wygaśnie sam w 10 minut." "Cancelled. The key is deleted; on the server it expires by itself in 10 minutes."
+}
+
+# ═════ start, skrzynka, czytaj, zapisz, mapa ═════
+cmd_start() {
+  _model=''
+  while [ $# -gt 0 ]; do
+    case "$1" in --model) [ $# -ge 2 ] || uzycie; _model=$2; shift 2 ;; *) uzycie ;; esac
+  done
+  wymagaj_polaczenia
+  _model=$(printf '%s' "$_model" | tr -cd 'A-Za-z0-9 ._()-' | cut -c1-60)
+  katalog "$DOM/sesje" || exit 2
+  _ps=$(plik_sesji)
+  _sesja=''
+  [ -f "$_ps" ] && _sesja=$(sed -n 1p "$_ps")
+  # Ta sama rozmowa zachowuje swoją sesję: ponowne /iwera:start nie wyłącza jej własnej czujki.
+  pasuje '^[A-Za-z0-9_-]{8,64}$' "$_sesja" || _sesja="s$(losowe 18)"
+  # Druga linia: folder projektu, z którego ruszyło słuchanie (czuwaj i ostrzeżenia porównują z nim bieżący folder).
+  printf '%s\n%s\n' "$_sesja" "$FOLDER_KONF" > "$_ps"
+  nowy_tmp
+  printf '{"model":"%s","sesja":"%s"}' "$_model" "$_sesja" > "$TMP/tresc"
+  http POST /l/start "$TMP/tresc"
+  if [ "$KOD_HTTP" = 403 ] && [ "$(pole_odp przyczyna)" = czeka_wlasciciela ]; then
+    blad "Ten komputer czeka na zgodę na stronie Iwery: kliknij tam „To mój komputer”, potem uruchom ponownie: iwera start --model \"<nazwa modelu>\"" \
+      "This computer is waiting for approval on the Iwera page: click “This is my computer” there, then run again: iwera start --model \"<model name>\""
+    exit 1
+  fi
+  ocen || exit $?
+  # Nowszy serwer podaje nazwę projektu i konto: jedna linia na początku, żeby człowiek widział, z czym pracuje ten folder.
+  # Starszy serwer tych pól nie ma: wtedy nic nie wypisujemy.
+  _pn=$(pole_json projekt_nazwa); _pk=$(pole_json konto)
+  if [ -n "$_pn" ] && [ -n "$_pk" ]; then
+    [ "$_pk" = lokalne ] && _pk=$(m "lokalne" "local")
+    m "Projekt: $_pn (konto: $_pk)" "Project: $_pn (account: $_pk)" >&2
+    # Znak konta tylko, gdy serwer podał go dokładnie raz (pole o tej nazwie w danych projektu go nie podrobi).
+    _zk=$(pole_json_jedno znak); pasuje '^[A-Z2-7]{6}$' "$_zk" || _zk=''
+    [ -n "$_zk" ] && m "Znak konta: $_zk" "Account mark: $_zk" >&2
+  fi
+  if [ "$FOLDER_KONF" != "$(pwd -P)" ]; then
+    m "Uwaga: .iwera.json pochodzi z folderu wyżej: $(pokaz "$FOLDER_KONF"). Zanim cokolwiek zrobisz, zapytaj człowieka, czy ta rozmowa ma pracować dla projektu z tamtego folderu." \
+      "Note: .iwera.json comes from a folder higher up: $(pokaz "$FOLDER_KONF"). Before doing anything, ask the person whether this conversation should work for the project from that folder." >&2
+  fi
+  katalog "$DOM/rozmowy" && printf '%s\n%s\n' "$PROJEKT" "$FOLDER_KONF" > "$(plik_rozmowy)"
+  pokaz_odp
+  m "Słuchanie zgłoszone. Za 15 s sprawdź: iwera stan" "Listening registered. Check in 15 s: iwera stan" >&2
+}
+
+cmd_skrzynka() {
+  [ $# -eq 0 ] || uzycie
+  wymagaj_polaczenia; ostrzez_rozmowa; naglowek_sesji; nowy_tmp
+  http GET /l/skrzynka
+  ocen || exit $?
+  pokaz_odp
+}
+
+cmd_czytaj() {
+  [ $# -ge 1 ] && [ $# -le 2 ] || uzycie
+  pasuje '^[a-z]{1,30}$' "$1" || { blad "Zła nazwa kolekcji." "Bad collection name."; exit 2; }
+  _q="kol=$1"
+  if [ $# -eq 2 ]; then
+    pasuje '^[A-Za-z0-9_.-]{1,80}$' "$2" || { blad "Zły identyfikator dokumentu." "Bad document id."; exit 2; }
+    _q="$_q&id=$2"
+  fi
+  wymagaj_polaczenia; ostrzez_rozmowa; naglowek_sesji; nowy_tmp
+  http GET "/l/czytaj?$_q"
+  ocen; _w=$?
+  pokaz_odp
+  exit $_w
+}
+
+cmd_zapisz() {
+  [ $# -eq 1 ] || uzycie
+  plik_tresci "$1"
+  wymagaj_polaczenia; ostrzez_rozmowa; naglowek_sesji; nowy_tmp
+  _pierwszy=$(tr -d ' \t\r\n' < "$1" | head -c 1)
+  case "$_pierwszy" in
+    '[') { printf '{"zmiany":'; cat "$1"; printf '}'; } > "$TMP/tresc" ;;
+    '{') if grep -q '"zmiany"' "$1"; then cp "$1" "$TMP/tresc"
+         else { printf '{"zmiany":['; cat "$1"; printf ']}'; } > "$TMP/tresc"; fi ;;
+    *) blad "Plik musi zawierać JSON: listę zmian [{op,kol,id,dane}] albo {\"zmiany\":[…]}." "The file must contain JSON: a list of changes [{op,kol,id,dane}] or {\"zmiany\":[…]}."; exit 2 ;;
+  esac
+  http POST /l/zapisz "$TMP/tresc"
+  ocen; _w=$?
+  pokaz_odp
+  [ $_w -eq 0 ] || exit $_w
+  if grep -q '"ok":false' "$TMP/odp"; then
+    blad "Część zmian odrzucona. W „wyniki” każda zmiana ma ok i powod (kolejność jak w pliku)." "Some changes were refused. In “wyniki” each change has ok and powod (same order as the file)."
+    exit 1
+  fi
+  grep -q '"decyzje"' "$TMP/tresc" && zapamietaj_wystawione "$TMP/tresc"
+  return 0
+}
+
+# ═════ kafelki wystawione przez ten komputer ═════
+# Po udanym `iwera zapisz` id nowych kafelków (op "set", kol "decyzje") trafiają do ~/.iwera/sesje/<projekt>.wystawione.
+# Zatwierdzony kafelek spoza tej listy (wystawiony gdzie indziej, np. przez kogoś z tym samym kluczem) umiejętność kafelki
+# pokazuje człowiekowi i czeka na jego „tak”. Czytamy tylko pola op, kol i id zmian z listy „zmiany” (pola w „dane” pomijamy).
+kafelki_z_pliku() {
+  awk '
+  BEGIN { stos = ""; wstr = 0; esc = 0; tok = ""; ost = ""; ost1 = ""; kl = ""; kl1 = ""; czeka = 0; zm = 0; op = ""; kol = ""; id = "" }
+  {
+    n = length($0)
+    for (i = 1; i <= n; i++) {
+      c = substr($0, i, 1)
+      if (wstr) {
+        if (esc) { esc = 0; tok = tok "\\" c; continue }
+        if (c == "\\") { esc = 1; continue }
+        if (c == "\"") {
+          wstr = 0
+          if (stos == "{") ost1 = tok
+          if (stos == "{[{") {
+            if (czeka) { if (kl == "op") op = tok; else if (kl == "kol") kol = tok; else if (kl == "id") id = tok; czeka = 0 }
+            else ost = tok
+          }
+          continue
+        }
+        tok = tok c; continue
+      }
+      if (c == "\"") { wstr = 1; tok = ""; continue }
+      if (c == "{" || c == "[") {
+        if (stos == "{" && c == "[") zm = (kl1 == "zmiany")
+        if (stos == "{[" && c == "{") { op = ""; kol = ""; id = "" }
+        stos = stos c; czeka = 0; continue
+      }
+      if (c == "}" || c == "]") {
+        if (stos == "{[{" && c == "}" && zm && op == "set" && kol == "decyzje") print id
+        stos = substr(stos, 1, length(stos) - 1); czeka = 0; continue
+      }
+      if (c == ":") { if (stos == "{") kl1 = ost1; if (stos == "{[{") { kl = ost; czeka = 1 }; continue }
+      if (c != " " && c != "\t" && c != "\r" && c != ",") czeka = 0
+    }
+  }' "$1" 2>/dev/null
+}
+zapamietaj_wystawione() {
+  katalog "$DOM/sesje" || return 0
+  _pw="$DOM/sesje/$PROJEKT.wystawione"
+  kafelki_z_pliku "$1" | head -n 200 | while IFS= read -r _id; do
+    pasuje '^[A-Za-z0-9_.-]{1,80}$' "$_id" || continue
+    grep -Fxq -- "$_id" "$_pw" 2>/dev/null || printf '%s\n' "$_id" >> "$_pw"
+  done
+  [ -f "$_pw" ] && chmod 600 "$_pw"
+  return 0
+}
+cmd_wystawiony() {
+  [ $# -eq 1 ] || uzycie
+  pasuje '^[A-Za-z0-9_.-]{1,80}$' "$1" || { blad "Zły identyfikator kafelka." "Bad tile id."; exit 2; }
+  wymagaj_polaczenia
+  if grep -Fxq -- "$1" "$DOM/sesje/$PROJEKT.wystawione" 2>/dev/null; then
+    m "tak: kafelek $1 wystawił ten komputer." "yes: this computer created the tile $1."; exit 0
+  fi
+  m "nie: kafelka $1 nie wystawił ten komputer. Pokaż człowiekowi tutaj jego tytuł i kroki i poczekaj na jego „tak”." \
+    "no: this computer did not create the tile $1. Show the person here its title and steps and wait for their “yes”."
+  exit 1
+}
+
+cmd_mapa() {
+  [ $# -eq 1 ] || uzycie
+  plik_tresci "$1"
+  # Mapa to obiekt JSON: plik, który tak się nie zaczyna (np. .env albo klucz), nie wychodzi z komputera.
+  _pierwszy=$(tr -d ' \t\r\n' < "$1" | head -c 1)
+  [ "$_pierwszy" = '{' ] || { blad "Mapa musi być obiektem JSON ({…}). Nic nie wysłano." "The map must be a JSON object ({…}). Nothing was sent."; exit 2; }
+  wymagaj_polaczenia; ostrzez_rozmowa; naglowek_sesji; nowy_tmp
+  http POST /l/mapa "$1"
+  ocen; _w=$?
+  pokaz_odp
+  if [ $_w -eq 1 ] && grep -q '"bledy"' "$TMP/odp"; then
+    blad "Mapa nie przyjęta: popraw miejsca z listy „bledy” (gdzie, powod) i wyślij całą mapę jeszcze raz." "Map not accepted: fix the places listed in “bledy” (gdzie, powod) and send the whole map again."
+  fi
+  exit $_w
+}
+
+# ═════ czuwaj, czekaj, stan ═════
+# Wynik pulsu: wyłącznie cyfry z dokładnie znanej linii: nic innego z odpowiedzi nie przechodzi dalej.
+czytaj_puls() {
+  PULS_STOP=0; P_NOWE=''; P_OST=''; P_CO=''
+  _r=$(head -c 120 "$TMP/odp" | tr -d '\r')
+  if [ "$_r" = stop ]; then PULS_STOP=1; return 0; fi
+  _c=$(printf '%s\n' "$_r" | sed -n 's/^nowe=\([0-9]\{1,9\}\) ost=\([0-9]\{1,15\}\) co=\([0-9]\{1,3\}\)$/\1 \2 \3/p' | head -n 1)
+  [ -n "$_c" ] || return 1
+  set -- $_c
+  P_NOWE=$1; P_OST=$2; P_CO=$3
+  [ "$P_CO" -ge 2 ] 2>/dev/null && [ "$P_CO" -le 120 ] 2>/dev/null || P_CO=30
+  return 0
+}
+linia_nowe() { m "IWERA: nowe polecenia ($1). Uruchom: iwera skrzynka" "IWERA: new instructions ($1). Run: iwera skrzynka"; }
+linia_stop() { m "IWERA: słuchanie przejęła inna sesja Claude Code. Ta sesja już nie słucha." "IWERA: another Claude Code session took over listening. This session no longer listens."; }
+linia_odlaczony() { m "IWERA: łącznik odłączony (klucz odwołany albo skasowany). Ta sesja już nie słucha." "IWERA: connector disconnected (key revoked or deleted). This session no longer listens."; }
+linia_brak_sieci() { m "IWERA: brak połączenia z serwerem Iwery. Ponawiam co 30 s." "IWERA: no connection to the Iwera server. Retrying every 30 s."; }
+linia_wrocilo() { m "IWERA: połączenie z serwerem Iwery wróciło." "IWERA: connection to the Iwera server is back."; }
+linia_stara() { m "IWERA: zaktualizuj wtyczkę Iwery (serwer nie przyjmuje tej wersji). Ta sesja już nie słucha." "IWERA: update the Iwera plugin (the server no longer accepts this version). This session no longer listens."; }
+linia_przerwa() { m "IWERA: Iwera ma przerwę techniczną. Ponawiam co 2 min." "IWERA: Iwera is down for maintenance. Retrying every 2 min."; }
+# 503 z przyczyną „przerwa” (wyłącznik awaryjny serwera): czujka i pętla czekają dłużej. Z odpowiedzi tylko porównanie ze stałą.
+przerwa_503() { [ "$KOD_HTTP" = 503 ] && [ "$(pole_odp przyczyna)" = przerwa ]; }
+# Klucz zostaje na komputerze (blokadę można zdjąć); ta sesja przestaje słuchać.
+linia_zablokowane() { m "IWERA: konto właściciela projektu jest zablokowane w Iwerze. Ta sesja już nie słucha." "IWERA: the account that owns this project is blocked in Iwera. This session no longer listens."; }
+linia_nieaktualna() { m "IWERA: Iwera odrzuciła połączenie: możliwe, że wtyczka jest nieaktualna. Ponawiam co 30 s." "IWERA: Iwera rejected the connection: the plugin may be out of date. Retrying every 30 s."; }
+# Folder czujki wypadł z listy folderów projektu (odłączony w tym folderze) albo klucz zniknął.
+folder_odpadl() { [ -f "$(plik_folderow "$PROJEKT")" ] && ! folder_na_liscie "$PROJEKT" "$1"; }
+
+znacznik() { # znacznik PLIK: pid i czas ostatniego pulsu (dla „iwera stan”)
+  printf '%s %s\n' "$$" "$(date +%s)" > "$1.tmp.$$" 2>/dev/null && mv -f "$1.tmp.$$" "$1" 2>/dev/null
+}
+
+cmd_czuwaj() {
+  [ $# -eq 0 ] || uzycie
+  # Czujka rusza razem z umiejętnością start: często zanim folder jest połączony. Czekam po cichu.
+  while :; do
+    if wczytaj_konf && [ -n "$ADRES" ] && [ -f "$(plik_klucza)" ] && [ -f "$(plik_sesji)" ]; then break; fi
+    sleep 3
+  done
+  _ps=$(plik_sesji); _sesja=$(sed -n 1p "$_ps")
+  _kf=$FOLDER_KONF
+  _zn="$_ps.czuwaj"
+  trap 'rm -f "$_zn"; sprzataj' EXIT
+  nowy_tmp
+  _ost=''; _bledy=0; _co=5; _nieakt=0; _przerwa=0
+  while :; do
+    if [ ! -f "$(plik_klucza)" ] || folder_odpadl "$_kf"; then linia_odlaczony; exit 0; fi
+    KLUCZ=$(cat "$(plik_klucza)")
+    CZAS=15 http GET "/l/puls?sesja=$_sesja"
+    if [ "$KOD_HTTP" = 426 ]; then linia_stara; exit 0; fi
+    if [ "$KOD_HTTP" = 200 ] && czytaj_puls; then
+      if [ "$PULS_STOP" = 1 ]; then
+        _nowa=$(sed -n 1p "$_ps" 2>/dev/null)
+        if [ -n "$_nowa" ] && [ "$_nowa" != "$_sesja" ] && pasuje '^[A-Za-z0-9_-]{8,64}$' "$_nowa"; then _sesja=$_nowa; continue; fi
+        linia_stop; exit 0
+      fi
+      if [ $_bledy -ge 3 ] || [ "$_przerwa" = 1 ]; then linia_wrocilo; fi
+      _bledy=0; _co=$P_CO; _nieakt=0; _przerwa=0
+      znacznik "$_zn"
+      if [ -z "$_ost" ]; then
+        _ost=$P_OST; [ "$P_NOWE" -gt 0 ] && linia_nowe "$P_NOWE"
+      elif [ "$P_OST" != "$_ost" ]; then
+        _ost=$P_OST; [ "$P_NOWE" -gt 0 ] && linia_nowe "$P_NOWE"
+      fi
+    elif odwolany_401; then
+      linia_odlaczony; exit 0
+    elif [ "$KOD_HTTP" = 401 ]; then
+      # 401 bez kodu funkcji: nie odłączamy się (klucz może być dobry), tylko raz mówimy o możliwej starej wtyczce.
+      [ "$_nieakt" = 0 ] && linia_nieaktualna
+      _nieakt=1; _co=30
+    elif przerwa_503; then
+      # Przerwa techniczna: jedna stała linia na całą przerwę, ponawianie co 2 minuty.
+      [ "$_przerwa" = 0 ] && linia_przerwa
+      _przerwa=1; _co=120
+    elif zablokowane_403; then
+      linia_zablokowane; exit 0
+    else
+      _bledy=$((_bledy + 1)); _co=30
+      [ $_bledy -eq 3 ] && linia_brak_sieci
+    fi
+    sleep "$_co"
+  done
+}
+
+cmd_czekaj() {
+  [ $# -eq 0 ] || uzycie
+  # Pętla zapasowa: until iwera czekaj; do :; done: kod 0 kończy pętlę i budzi Claude, kod 1 = czekaj dalej.
+  if ! wczytaj_konf || [ -z "$ADRES" ] || [ ! -f "$(plik_klucza)" ]; then linia_odlaczony; exit 0; fi
+  _ps=$(plik_sesji)
+  if [ ! -f "$_ps" ]; then m "IWERA: najpierw iwera start." "IWERA: run iwera start first."; exit 0; fi
+  _sesja=$(sed -n 1p "$_ps"); _zn="$_ps.petla"; _kf=$FOLDER_KONF
+  trap 'rm -f "$_zn"; sprzataj' EXIT
+  nowy_tmp
+  _limit=${IWERA_CZEKAJ_S:-540}
+  pasuje '^[0-9]{1,5}$' "$_limit" || _limit=540
+  _koniec=$(( $(date +%s) + _limit ))
+  while [ "$(date +%s)" -lt "$_koniec" ]; do
+    if [ ! -f "$(plik_klucza)" ] || folder_odpadl "$_kf"; then linia_odlaczony; exit 0; fi
+    KLUCZ=$(cat "$(plik_klucza)")
+    CZAS=15 http GET "/l/puls?sesja=$_sesja"
+    if [ "$KOD_HTTP" = 426 ]; then linia_stara; exit 0; fi
+    if [ "$KOD_HTTP" = 200 ] && czytaj_puls; then
+      [ "$PULS_STOP" = 1 ] && { linia_stop; exit 0; }
+      znacznik "$_zn"
+      if [ "$P_NOWE" -gt 0 ]; then linia_nowe "$P_NOWE"; exit 0; fi
+      _reszta=$(( _koniec - $(date +%s) ))
+      [ "$_reszta" -le 0 ] && break
+      [ "$_reszta" -lt "$P_CO" ] && P_CO=$_reszta
+      sleep "$P_CO"
+    elif odwolany_401; then
+      linia_odlaczony; exit 0
+    elif przerwa_503; then
+      # Przerwa techniczna: po cichu dłuższa pauza (najwyżej do końca limitu tego przebiegu) i kod 1 (pętla czeka dalej).
+      _reszta=$(( _koniec - $(date +%s) ))
+      [ "$_reszta" -gt 120 ] && _reszta=120
+      [ "$_reszta" -gt 0 ] && sleep "$_reszta"
+      exit 1
+    elif zablokowane_403; then
+      linia_zablokowane; exit 0
+    else
+      sleep 30; exit 1
+    fi
+  done
+  exit 1
+}
+
+wiek() { # wiek PLIK_ZNACZNIKA → sekundy od ostatniego pulsu, gdy proces żyje; inaczej pusto
+  [ -f "$1" ] || return 1
+  set -- $(cat "$1" 2>/dev/null)
+  [ $# -eq 2 ] || return 1
+  kill -0 "$1" 2>/dev/null || return 1
+  echo $(( $(date +%s) - $2 ))
+}
+
+cmd_stan() {
+  [ $# -eq 0 ] || uzycie
+  wymagaj_polaczenia; ostrzez_rozmowa
+  _ps=$(plik_sesji)
+  _cz=nie; _pe=nie
+  _w=$(wiek "$_ps.czuwaj") && [ "$_w" -le 75 ] && _cz=dziala
+  _w=$(wiek "$_ps.petla") && [ "$_w" -le 75 ] && _pe=dziala
+  _s=nie; [ -f "$_ps" ] && _s=jest
+  printf 'projekt=%s sesja=%s czujka=%s petla=%s\n' "$PROJEKT" "$_s" "$_cz" "$_pe"
+  if [ "$_s" = nie ]; then m "Najpierw: iwera start --model \"<nazwa modelu>\"" "First: iwera start --model \"<model name>\""; exit 1; fi
+  if [ "$_cz" = dziala ] || [ "$_pe" = dziala ]; then
+    m "Słucham: polecenia ze strony dotrą do tej sesji." "Listening: instructions from the page will reach this session."; exit 0
+  fi
+  m "Nic nie słucha. Uruchom w tle (narzędzie Bash, run_in_background): until iwera czekaj; do :; done" \
+    "Nothing is listening. Run in the background (Bash tool, run_in_background): until iwera czekaj; do :; done"
+  exit 1
+}
+
+# ═════ odlacz ═════
+# Wybór: `iwera odlacz` w folderze odłącza TEN folder (usuwa go z listy folderów projektu). Klucz na serwerze odwołuje dopiero
+# wtedy, gdy lista jest pusta: inne foldery tego projektu na tym komputerze działają dalej. Jawne odwołanie klucza we
+# wszystkich folderach: `iwera odlacz --projekt <id>` (działa też bez .iwera.json). `iwera odlacz --wszystko` odwołuje
+# wszystkie klucze tego komputera.
+# odwolaj_klucz: POST /l/odlacz z $KLUCZ pod $ADRES; po odwołaniu (200 albo 401 od funkcji) kasuje pliki projektu. 0 = odwołany.
+odwolaj_klucz() {
+  CZAS=15 http POST /l/odlacz
+  if [ "$KOD_HTTP" = 200 ] || odwolany_401; then
+    rm -f "$(plik_klucza)" "$(plik_adresu)" "$(plik_folderow "$PROJEKT")" "$DOM/oczekuje/$PROJEKT" "$DOM/sesje/$PROJEKT".*
+    return 0
+  fi
+  return 1
+}
+cmd_odlacz() {
+  if [ $# -eq 1 ] && [ "$1" = --wszystko ]; then odlacz_wszystko; return; fi
+  if [ $# -eq 2 ] && [ "$1" = --projekt ]; then
+    # Odłączenie bez .iwera.json (folder skasowany albo plik zmieniony): adres wyłącznie z zapisu obok klucza.
+    projekt_ok "$2" || { blad "Zły identyfikator projektu." "Bad project id."; exit 2; }
+    PROJEKT=$2
+    [ -f "$(plik_klucza)" ] || { blad "Na tym komputerze nie ma klucza projektu $PROJEKT." "This computer has no key for project $PROJEKT."; exit 4; }
+    ADRES=$(norm_adres "$(sed -n 1p "$(plik_adresu)" 2>/dev/null)")
+    adres_ok "$ADRES" || { blad "Przy kluczu projektu $PROJEKT nie ma poprawnego adresu serwera, więc nic nie wysłano. Odłącz ten komputer na stronie Iwery." "The key for project $PROJEKT has no valid server address, so nothing was sent. Disconnect this computer on the Iwera page."; exit 4; }
+    KLUCZ=$(cat "$(plik_klucza)")
+    pasuje '^[A-Za-z0-9_-]{32,128}$' "$KLUCZ" || { blad "Plik klucza jest uszkodzony. Odłącz ten komputer na stronie Iwery." "The key file is damaged. Disconnect this computer on the Iwera page."; exit 4; }
+  else
+    [ $# -eq 0 ] || uzycie
+    wymagaj_polaczenia
+    m "Odłączam projekt $PROJEKT połączony w $(pokaz "$FOLDER_KONF")." "Disconnecting project $PROJEKT connected in $(pokaz "$FOLDER_KONF")." >&2
+    _pf=$(plik_folderow "$PROJEKT")
+    _reszta=$(grep -Fxv -- "$FOLDER_KONF" "$_pf" 2>/dev/null)
+    if [ -n "$_reszta" ]; then
+      # Inne foldery tego projektu zostają połączone: tylko ten folder znika z listy, klucz zostaje (nic nie idzie w sieć).
+      printf '%s\n' "$_reszta" > "$_pf.tmp.$$" && chmod 600 "$_pf.tmp.$$" && mv -f "$_pf.tmp.$$" "$_pf" \
+        || { rm -f "$_pf.tmp.$$"; blad "Nie mogę zapisać listy folderów projektu." "Cannot save the project's folder list."; exit 2; }
+      _ile=$(printf '%s\n' "$_reszta" | wc -l | tr -d ' ')
+      m "Odłączono ten folder. Klucz zostaje na tym komputerze dla innych folderów tego projektu (folderów: $_ile). Odwołanie klucza wszędzie: iwera odlacz --projekt $PROJEKT" \
+        "This folder is disconnected. The key stays on this computer for the project's other folders (folders: $_ile). To revoke the key everywhere: iwera odlacz --projekt $PROJEKT"
+      return 0
+    fi
+  fi
+  nowy_tmp
+  if ! odwolaj_klucz; then
+    ocen; blad "Klucz zostaje na tym komputerze. Spróbuj ponownie albo odłącz komputer na stronie Iwery." "The key stays on this computer. Try again or disconnect the computer on the Iwera page."; exit 3
+  fi
+  m "Odłączono: klucz odwołany i skasowany z tego komputera. Ponowne połączenie: /iwera:start KOD." \
+    "Disconnected: the key is revoked and deleted from this computer. To reconnect: /iwera:start CODE."
+}
+
+# Wszystkie klucze tego komputera (np. po podejrzeniu złośliwej paczki): każdy odwołany pod swój zapisany adres i skasowany.
+odlacz_wszystko() {
+  nowy_tmp
+  _ile=0; _zle=0
+  if [ -d "$DOM/klucze" ]; then
+    for _wk in "$DOM/klucze"/*; do
+      [ -f "$_wk" ] || continue
+      _wp=${_wk##*/}
+      case "$_wp" in *.adres|*.folder|*.tmp.*) continue ;; esac
+      projekt_ok "$_wp" || continue
+      PROJEKT=$_wp; KLUCZ=$(cat "$_wk" 2>/dev/null)
+      ADRES=$(norm_adres "$(sed -n 1p "$(plik_adresu)" 2>/dev/null)")
+      if ! adres_ok "$ADRES" || ! pasuje '^[A-Za-z0-9_-]{32,128}$' "$KLUCZ"; then
+        # Bez poprawnego adresu klucza nie wysyłamy nigdzie: kasujemy go tutaj, a odwołać trzeba na stronie.
+        rm -f "$(plik_klucza)" "$(plik_adresu)" "$(plik_folderow "$PROJEKT")" "$DOM/sesje/$PROJEKT".*
+        blad "Projekt $PROJEKT: klucz bez poprawnego adresu, więc nic nie wysłano; skasowany z tego komputera. Odłącz ten komputer na stronie Iwery." \
+             "Project $PROJEKT: the key has no valid address, so nothing was sent; deleted from this computer. Disconnect this computer on the Iwera page."
+        _zle=$((_zle + 1)); continue
+      fi
+      if odwolaj_klucz; then
+        _ile=$((_ile + 1)); m "Odłączono projekt $PROJEKT." "Disconnected project $PROJEKT."
+      else
+        ocen
+        blad "Projekt $PROJEKT: klucz zostaje (nie udało się go odwołać). Spróbuj ponownie albo odłącz komputer na stronie Iwery." \
+             "Project $PROJEKT: the key stays (it could not be revoked). Try again or disconnect the computer on the Iwera page."
+        _zle=$((_zle + 1))
+      fi
+    done
+  fi
+  # Oczekujące klucze (kod wpisany, bez „tak”) nigdy nie działały: wystarczy je skasować.
+  rm -f "$DOM/oczekuje"/* 2>/dev/null
+  rm -rf "$DOM/rozmowy" 2>/dev/null
+  if [ "$_zle" -gt 0 ]; then
+    m "Odłączono projektów: $_ile; z kłopotem: $_zle (opis wyżej)." "Projects disconnected: $_ile; with a problem: $_zle (see above)."; exit 3
+  fi
+  m "Odłączono wszystkie projekty tego komputera (projektów: $_ile). Ponowne połączenie: /iwera:start KOD." \
+    "Disconnected all projects on this computer (projects: $_ile). To reconnect: /iwera:start CODE."
+}
+
+# ═════ wejście ═════
+[ $# -ge 1 ] || uzycie
+_cmd=$1; shift
+# Wersja i skrót sha256 tego pliku: do porównania z wydaniem wtyczki (zmieniony program da inny skrót).
+if [ "$_cmd" = wersja ] || [ "$_cmd" = --version ]; then
+  [ $# -eq 0 ] || uzycie
+  echo "iwera $WERSJA"
+  _sk=''; [ -r "$0" ] && _sk=$(skrot < "$0")
+  pasuje '^[0-9a-f]{64}$' "$_sk" && echo "sha256 $_sk"
+  exit 0
+fi
+sprawdz_dom
+case "$_cmd" in
+  polacz) cmd_polacz "$@" ;;
+  start) cmd_start "$@" ;;
+  skrzynka) cmd_skrzynka "$@" ;;
+  czytaj) cmd_czytaj "$@" ;;
+  zapisz) cmd_zapisz "$@" ;;
+  mapa) cmd_mapa "$@" ;;
+  czuwaj) cmd_czuwaj "$@" ;;
+  czekaj) cmd_czekaj "$@" ;;
+  stan) cmd_stan "$@" ;;
+  odlacz) cmd_odlacz "$@" ;;
+  wystawiony) cmd_wystawiony "$@" ;;
+  *) uzycie ;;
+esac

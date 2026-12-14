@@ -1,0 +1,9 @@
+{
+  "name": "iwera",
+  "displayName": "Iwera",
+  "version": "0.2.0",
+  "description": "Iwera connector: feature map, tasks, decisions and chat on your Iwera project page, while Claude Code builds the app in this folder. / Łącznik Iwery: mapa funkcji, zadania, decyzje i rozmowa na stronie Iwery; Claude Code buduje aplikację w tym folderze.",
+  "author": { "name": "Q87 sp. z o.o." },
+  "keywords": ["iwera", "app builder", "feature map", "budowa", "mapa"],
+  "network": { "hosts": ["ukcfuzcxnrwglcykboen.supabase.co", "127.0.0.1", "localhost"] }
+}

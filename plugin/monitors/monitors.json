@@ -1,0 +1,8 @@
+[
+  {
+    "name": "iwera-czuwaj",
+    "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/iwera czuwaj",
+    "description": "New instructions from Iwera / Nowe polecenia z Iwery",
+    "when": "on-skill-invoke:start"
+  }
+]

@@ -1,0 +1,15 @@
+{
+  "name": "iwera",
+  "owner": {
+    "name": "Q87 sp. z o.o.",
+    "url": "https://iwera.com"
+  },
+  "description": "Iwera: build your app step by step from your Iwera project page with your own Claude Code.",
+  "plugins": [
+    {
+      "name": "iwera",
+      "source": "./plugin",
+      "description": "Connects Claude Code to your Iwera project: feature map, tasks, decisions and chat from the Iwera page, while Claude Code builds the app in a folder on your computer."
+    }
+  ]
+}
