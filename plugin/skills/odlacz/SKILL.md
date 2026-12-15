@@ -17,6 +17,8 @@ disable-model-invocation: true
 
 # Iwera: odłącz
 
+Na każdym systemie, także na Windows: wszystkie polecenia z tej umiejętności (`iwera`, `git`, `curl`, `date`, `mktemp` i inne) uruchamiasz narzędziem Bash, nigdy narzędziem PowerShell.
+
 1. Zatrzymaj pętlę zapasową `until iwera czekaj…`, jeśli działa w tle w tej rozmowie.
 2. `iwera odlacz` odłącza ten folder. Gdy to jedyny folder tego projektu na tym komputerze, odwołuje klucz na serwerze i kasuje go z komputera. Gdy projekt ma tu jeszcze inne foldery, klucz zostaje dla nich i nic nie idzie do serwera (program to napisze); odwołanie klucza we wszystkich folderach: `iwera odlacz --projekt <id>`, tylko na prośbę człowieka tutaj. Czujka sama się wyłączy.
 3. Kod 3 (brak połączenia): klucz zostaje; powiedz człowiekowi, żeby kliknął „Odłącz” przy tym komputerze na stronie Iwery albo spróbował później.

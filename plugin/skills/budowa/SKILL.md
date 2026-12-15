@@ -16,6 +16,8 @@ description: Praca nad aplikacją zleconą w Iwerze, zadania po kolei (jedno nar
 
 # Iwera: budowa
 
+Na każdym systemie, także na Windows: wszystkie polecenia z tej umiejętności (`iwera`, `git`, `curl`, `date`, `mktemp` i inne) uruchamiasz narzędziem Bash, nigdy narzędziem PowerShell.
+
 Właściciel steruje pracą ze strony Iwery (Budowa: rozmowa, Podgląd, Zadania). Ty pracujesz tu, w folderze aplikacji. Prawdą jest zapis w Iwerze: nowa rozmowa w Claude Code też podejmuje pracę z `iwera skrzynka`.
 
 ## Jak pisać do Iwery

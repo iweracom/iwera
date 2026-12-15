@@ -1,5 +1,5 @@
 #!/bin/sh
-# Łącznik Iwery dla Claude Code: zwykła powłoka + curl, bez innych zależności (macOS, Linux).
+# Łącznik Iwery dla Claude Code: zwykła powłoka + curl, bez innych zależności (macOS, Linux, Windows z Git Bash).
 # Zasady, których pilnuje ten program:
 #  - klucz łącznika powstaje tutaj i jest zapisany tylko w ~/.iwera na tym komputerze; serwer zapisuje tylko jego skrót sha256
 #    (przy parowaniu dostaje sam skrót; potem sam klucz idzie szyfrowanym połączeniem w nagłówku przy każdym zapytaniu);
@@ -18,13 +18,21 @@ set -u
 # Narzędzia systemowe (curl, shasum, sed, …) najpierw z katalogów systemu, dopiero potem z odziedziczonej ścieżki:
 # katalog w PATH zależny od folderu aplikacji (./bin, node_modules/.bin, direnv) nie podłoży własnego `curl`,
 # który dostałby klucz na wejściu. Odziedziczona ścieżka zostaje na końcu jako zapas (np. NixOS).
-PATH=/usr/bin:/bin:/usr/sbin:/sbin${PATH:+:$PATH}
+# /mingw64/bin: tam Git for Windows (Git Bash) trzyma curl; na macOS i Linuksie tego katalogu nie ma (zakłada go tylko
+# administrator), więc nic się nie zmienia. Wszystkie stałe katalogi stoją przed odziedziczoną ścieżką.
+PATH=/usr/bin:/bin:/mingw64/bin:/usr/sbin:/sbin${PATH:+:$PATH}
 export PATH
 umask 077
 LC_ALL=C
 export LC_ALL
+# Windows (Git Bash, MSYS, Cygwin): curl z Git for Windows to zwykły program Windows i nie zna ścieżek /tmp/…,
+# więc ścieżki plików dla curl zamieniamy programem cygpath. Bierzemy go tylko ze stałego miejsca w systemie, nigdy
+# z odziedziczonej ścieżki (folder aplikacji nie podłoży własnego). Na macOS i Linuksie WINDOWS=0 i nic się nie zmienia.
+WINDOWS=0
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1 ;; esac
+CYGPATH=/usr/bin/cygpath
 
-WERSJA=0.2.0
+WERSJA=0.2.1
 # Katalog kluczy: zawsze $HOME/.iwera. IWERA_DOM i IWERA_SESJA_KLUCZ działają tylko w próbach (IWERA_PROBY=1): środowisko
 # sesji ustawia też folder (np. env w .claude/settings.json sklonowanego repozytorium), a taki folder nie może podłożyć
 # cudzego klucza ani przenieść kluczy do repozytorium.
@@ -122,7 +130,12 @@ sprawdz_dom() {
   # podłoży własnego klucza i adresu, a klucze tego komputera nie trafią do repozytorium.
   if [ "$PROBY" = 1 ] && [ -n "${IWERA_DOM:-}" ]; then
     _dz=$DOM; _dr=''
-    while [ ! -d "$_dz" ] && [ "$_dz" != / ]; do _dr="/${_dz##*/}$_dr"; _dz=$(dirname "$_dz"); done
+    while [ ! -d "$_dz" ] && [ "$_dz" != / ]; do
+      _dr="/${_dz##*/}$_dr"; _dn=$(dirname "$_dz")
+      # Ścieżka sieciowa Windows (//serwer/udział): dirname może stanąć na „//”; bez zmiany = koniec pętli.
+      [ "$_dn" = "$_dz" ] && break
+      _dz=$_dn
+    done
     _dz="$(cd "$_dz" 2>/dev/null && pwd -P)$_dr/"
     _tu=$(pwd -P 2>/dev/null) || _tu=/
     _dd=$_tu
@@ -131,7 +144,7 @@ sprawdz_dom() {
         case "$_dz" in "$_dd"/*) blad "Katalog kluczy Iwery nie może leżeć w folderze projektu ($(pokaz "$_dd")). Nic nie wysłano." \
                                       "The Iwera key folder cannot be inside the project folder ($(pokaz "$_dd")). Nothing was sent."; exit 2 ;; esac
       fi
-      _dd=$(dirname "$_dd")
+      _dn=$(dirname "$_dd"); [ "$_dn" = "$_dd" ] && break; _dd=$_dn
     done
   fi
   if [ -e "$DOM" ] || [ -L "$DOM" ]; then
@@ -208,7 +221,9 @@ znajdz_konf() {
   while :; do
     if [ -f "$d/.iwera.json" ]; then KONF="$d/.iwera.json"; return 0; fi
     [ "$d" = / ] && return 1
-    d=$(dirname "$d")
+    # Ścieżka sieciowa Windows (//serwer/udział): dirname może stanąć na „//”; bez zmiany = koniec szukania.
+    _dn=$(dirname "$d"); [ "$_dn" = "$d" ] && return 1
+    d=$_dn
   done
 }
 pole_konf() { sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"\\]*\)".*/\1/p' "$KONF" 2>/dev/null | head -n 1; }
@@ -278,6 +293,13 @@ plik_adresu() { printf '%s/klucze/%s.adres' "$DOM" "$PROJEKT"; }
 # druga rozmowa w tym samym folderze dostaje własną i przejmuje słuchanie.
 kto_sesja() {
   if [ "$PROBY" = 1 ] && [ -n "${IWERA_SESJA_KLUCZ:-}" ] && pasuje '^[A-Za-z0-9_-]{1,40}$' "$IWERA_SESJA_KLUCZ"; then printf '%s' "$IWERA_SESJA_KLUCZ"; return; fi
+  # Windows: procesy Git Bash nie widzą rodzica claude.exe (ps nie zna -o, PPID=1). Claude Code (od 2.1.214) podaje
+  # swój numer procesu w CLAUDE_PID: to ten sam przodek, którego na macOS szukamy niżej. Bez niej: wspólne c0
+  # (jedna rozmowa Claude Code naraz działa, dwie naraz się mylą).
+  if [ "$WINDOWS" = 1 ]; then
+    if pasuje '^[1-9][0-9]{0,9}$' "${CLAUDE_PID:-}"; then printf 'c%s' "$CLAUDE_PID"; else printf 'c0'; fi
+    return
+  fi
   p=$PPID; n=0
   while [ "${p:-0}" -gt 1 ] && [ $n -lt 40 ]; do
     c=$(ps -o comm= -p "$p" 2>/dev/null) || break
@@ -337,6 +359,14 @@ wymagaj_polaczenia() {
 
 # ── HTTP: odpowiedź do $TMP/odp, kod do KOD_HTTP; klucz idzie do curl przez stdin (-K -), nie przez argumenty ──
 # Ścieżki łącznika to /l/…; lokalnie interfejs leży pod $ADRES/api, w internecie adres funkcji jest już bazą.
+# Ścieżka pliku dla curl: na Windows w postaci C:/… (cygpath -m), gdzie indziej bez zmian. Gdy cygpath zawiedzie,
+# zostaje ścieżka bez zmian (curl najwyżej nie znajdzie pliku i nic nie wyśle).
+plik_curla() {
+  if [ "$WINDOWS" = 1 ] && [ -x "$CYGPATH" ]; then
+    _sc=$("$CYGPATH" -m -- "$1" 2>/dev/null) && [ -n "$_sc" ] && { printf '%s' "$_sc"; return 0; }
+  fi
+  printf '%s' "$1"
+}
 http() { # http METODA ŚCIEŻKA [plik_treści]
   _metoda=$1; _sciezka=$2; _tresc=${3:-}
   if adres_siec "$ADRES"; then
@@ -352,11 +382,11 @@ http() { # http METODA ŚCIEŻKA [plik_treści]
   else
     KOD_HTTP=000; : > "$TMP/odp"; return 0
   fi
-  set -- "$@" -sS -g --noproxy 127.0.0.1,localhost --connect-timeout 10 --max-time "${CZAS:-30}" -o "$TMP/odp" -w '%{http_code}' \
+  set -- "$@" -sS -g --noproxy 127.0.0.1,localhost --connect-timeout 10 --max-time "${CZAS:-30}" -o "$(plik_curla "$TMP/odp")" -w '%{http_code}' \
     -X "$_metoda" -H 'Accept: application/json' -H "User-Agent: iwera-lacznik/$WERSJA" -H "X-Iwera-Wersja: $WERSJA"
   # Sesja słuchania (skrzynka, czytaj, zapisz, mapa): serwer w sieci przyjmuje je tylko od rozmowy, która słucha projektu.
   [ -n "$SESJA_NAGL" ] && set -- "$@" -H "X-Iwera-Sesja: $SESJA_NAGL"
-  if [ -n "$_tresc" ]; then set -- "$@" -H 'Content-Type: application/json' --data-binary "@$_tresc"
+  if [ -n "$_tresc" ]; then set -- "$@" -H 'Content-Type: application/json' --data-binary "@$(plik_curla "$_tresc")"
   elif [ "$_metoda" = POST ]; then set -- "$@" -H 'Content-Type: application/json' --data-binary '{}'; fi
   : > "$TMP/odp"
   if [ -n "$KLUCZ" ]; then
@@ -399,8 +429,8 @@ zablokowane_403() { [ "$KOD_HTTP" = 403 ] && [ "$(pole_odp przyczyna)" = konto_z
 # Jak zaktualizować wtyczkę w Claude Code (rynki spoza Anthropic nie aktualizują się same). Nazwy rynku program nie zna,
 # więc w poleceniu z powłoki stoi opis zamiast nazwy.
 jak_zaktualizowac() {
-  blad "Jak: w Claude Code wpisz /plugin, otwórz Installed, wybierz iwera i Update now (albo w Terminalu: claude plugin update iwera@<nazwa rynku z /plugin>). Potem poproś Claude Code o uruchomienie: iwera wersja." \
-       "How: in Claude Code type /plugin, open Installed, choose iwera and Update now (or in the Terminal: claude plugin update iwera@<marketplace name from /plugin>). Then ask Claude Code to run: iwera wersja."
+  blad "Jak: w Claude Code wpisz /plugin, otwórz Installed, wybierz iwera i Update now (albo w terminalu: claude plugin update iwera@<nazwa rynku z /plugin>). Potem poproś Claude Code o uruchomienie: iwera wersja." \
+       "How: in Claude Code type /plugin, open Installed, choose iwera and Update now (or in a terminal: claude plugin update iwera@<marketplace name from /plugin>). Then ask Claude Code to run: iwera wersja."
 }
 # Czytelny komunikat po nieudanym wywołaniu; zwraca kod wyjścia.
 ocen() {

@@ -16,6 +16,8 @@ description: Kafelki decyzji w Iwerze (kolekcja decyzje), jak wystawić plan, wy
 
 # Iwera: kafelki
 
+Na każdym systemie, także na Windows: wszystkie polecenia z tej umiejętności (`iwera`, `git`, `curl`, `date`, `mktemp` i inne) uruchamiasz narzędziem Bash, nigdy narzędziem PowerShell.
+
 Właściciel zatwierdza na stronie kafelkami. Zatwierdzony kafelek, który wystawił ten komputer, wykonujesz od razu: dokładnie te kroki, które zatwierdził, nic ponad. Kafelek wystawiony gdzie indziej wykonujesz dopiero po „tak” człowieka tutaj (punkt 2). Wyjątek: kroki z zasady 6 (wysyłka poza ten komputer, pakiety, ustawienia Claude Code) dopiero po „tak” człowieka tutaj, w Claude Code. Sam nigdy nie zatwierdzasz ani nie odrzucasz (serwer i tak odmówi).
 
 ## Wystawienie kafelka

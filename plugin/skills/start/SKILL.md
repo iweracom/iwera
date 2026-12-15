@@ -18,6 +18,8 @@ argument-hint: "[KOD z karty Podłącz, np. 7KQ2M-X9D4F albo KWIAT-4821] [adres,
 
 # Iwera: start
 
+Na każdym systemie, także na Windows: wszystkie polecenia z tej umiejętności (`iwera`, `git`, `curl`, `date`, `mktemp` i inne) uruchamiasz narzędziem Bash, nigdy narzędziem PowerShell.
+
 Argument: `$ARGUMENTS`: kod z karty „Podłącz” (np. `KWIAT-4821`), czasem z adresem serwera po spacji (np. `KWIAT-4821 http://127.0.0.1:5351`). Pusty = wznowienie pracy w folderze, który już ma `.iwera.json`.
 
 `.iwera.json` w folderze nie zawiera sekretów (tylko adres serwera, identyfikator projektu i język); klucz łącznika leży poza folderem projektu.
@@ -60,12 +62,13 @@ Gdy w skrzynce coś czeka, najpierw jedno krótkie zdanie w rozmowie na stronie 
 Odpowiedź w rozmowie na stronie: plik z `[{"op":"set","kol":"czat","id":"C-<RRRRMMDD-GGMMSS>-<4 litery>","wersja":0,"dane":{"tekst":"…"}}]` → `iwera zapisz <plik>`. Autora, model i czas wpisuje serwer. Tekst krótki, zwykłymi słowami, do 4000 znaków. Pliki z treścią trzymaj poza folderem projektu (np. z `mktemp`) i usuwaj po wysłaniu.
 
 ## 4. Aplikacja
-Gdy w folderze jest już aplikacja: uruchom ją w tle tylko na `127.0.0.1` i zgłoś adres podglądu według umiejętności **wyglad**: aplikację Expo według gałęzi mobilnej (wersja webowa, `lsof` po starcie, klucz podglądu `tel`). Po wyłączeniu Claude Code aplikacja przestaje działać: przy każdym `/iwera:start` uruchamiasz ją od nowa.
+Gdy w folderze jest już aplikacja: uruchom ją w tle tylko na `127.0.0.1` i zgłoś adres podglądu według umiejętności **wyglad**: aplikację Expo według gałęzi mobilnej (wersja webowa, `lsof` po starcie, na Windows zamiennik z części „Windows” tej umiejętności, klucz podglądu `tel`). Po wyłączeniu Claude Code aplikacja przestaje działać: przy każdym `/iwera:start` uruchamiasz ją od nowa.
 
 ## Gdy coś nie działa
 - `iwera` kończy się kodem 3 → serwer Iwery nie odpowiada: powiedz to człowiekowi tutaj i spróbuj za chwilę.
 - Kod 4 → folder niepołączony albo klucz odwołany: poproś o nowy kod ze strony i `/iwera:start KOD`. „…wskazuje projekt połączony w innym folderze”: klucz tego projektu działa tylko w folderze, który ten komputer połączył; nie obchodzisz tego, tylko mówisz człowiekowi. „Zaktualizuj wtyczkę Iwery” → powiedz to człowiekowi razem z krokami z punktu „Aktualizacja wtyczki”; nowy kod nie pomoże.
 - „Ta rozmowa nie słucha projektu” → słuchanie przejęła inna rozmowa albo nie było `iwera start`: powiedz człowiekowi, że wznowienie to `/iwera:start` w tej rozmowie.
 - „Uwaga: ta rozmowa słucha projektu … z folderu …” → polecenie poszło do innego projektu niż ten, którego słuchasz: wróć do folderu z tej linii albo zapytaj człowieka.
+- Nie masz narzędzia Bash (Windows bez Git for Windows) albo `iwera` nie daje się uruchomić w Bash: powiedz człowiekowi jednym zdaniem, że na Windows potrzebny jest Git for Windows (https://git-scm.com/download/win), a po jego instalacji nowa rozmowa Claude Code. Niczego nie instalujesz sam.
 - Kod 1 → odmowa serwera; w odpowiedzi jest `powod`. Nie obchodź odmowy innym zapisem.
-- Aktualizacja wtyczki (robi ją człowiek, nie Ty; wtyczki z rynków spoza Anthropic nie aktualizują się same): w Claude Code `/plugin` → Installed → iwera → Update now, albo w Terminalu `claude plugin update iwera@<nazwa rynku>` (nazwę rynku widać w `/plugin`). Nie uruchamiasz tego sam, bo to zmiana ustawień Claude Code (punkt 6). Po aktualizacji `iwera wersja` pokazuje wersję i skrót, które człowiek może porównać z README repozytorium wtyczki.
+- Aktualizacja wtyczki (robi ją człowiek, nie Ty; wtyczki z rynków spoza Anthropic nie aktualizują się same): w Claude Code `/plugin` → Installed → iwera → Update now, albo w terminalu `claude plugin update iwera@<nazwa rynku>` (nazwę rynku widać w `/plugin`). Nie uruchamiasz tego sam, bo to zmiana ustawień Claude Code (punkt 6). Po aktualizacji `iwera wersja` pokazuje wersję i skrót, które człowiek może porównać z README repozytorium wtyczki.

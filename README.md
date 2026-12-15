@@ -2,18 +2,20 @@
 
 Iwera (https://iwera.com) is a free website where you describe the app you want and build it step by step with your own Claude Code. This plugin connects Claude Code on your computer to your project on Iwera: Claude Code reads your instructions, tasks and decisions from the project page, builds the app in a folder on your computer and reports progress back to the page.
 
-Version: **0.2.0**
-SHA-256 of `plugin/bin/iwera`: `f5ec0f86a2f20dc03074abfa75a2c112df87fa8ebadd0cd445d2ff62b99618ff`
+Version: **0.2.1**
+SHA-256 of `plugin/bin/iwera`: `bd6e1bea26c552959e873df90820b94b2f7d4782fa20398a0079b98627928171`
 
 ## Requirements
 
-- macOS with the Terminal app. Linux is not tested yet. Windows is not supported.
-- Claude Code running in the Terminal (check with `claude --version`).
-- `curl` (already on macOS).
+- macOS with the Terminal app, or Windows 10 or 11 with Git for Windows installed (https://git-scm.com/download/win; it adds Git Bash, git and curl). Linux is not tested yet.
+- Claude Code running in a terminal (check with `claude --version`).
+- `curl` (already on macOS, comes with Git for Windows).
+
+On Windows, Claude Code runs the plugin's commands in Git Bash, so install Git for Windows first and then start a new Claude Code session. Windows support is new in version 0.2.1. You can also run Claude Code inside WSL on Windows; there the plugin works as on Linux, which is not tested yet.
 
 ## Install
 
-Once per computer. In the Terminal, start `claude` and type these two commands, one after the other:
+Once per computer. In a terminal (Terminal on a Mac, PowerShell or Windows Terminal on Windows), start `claude` and type these two commands, one after the other:
 
 ```
 /plugin marketplace add iweracom/iwera
@@ -40,7 +42,7 @@ claude plugin install iwera@iwera
 
 or in one step (Claude Code 2.1.292 or later): `claude plugin install iwera --marketplace iweracom/iwera`
 
-To stay on exactly this release, add the marketplace with the release tag: `/plugin marketplace add iweracom/iwera#v0.2.0`
+To stay on exactly this release, add the marketplace with the release tag: `/plugin marketplace add iweracom/iwera#v0.2.1`
 
 When you install, Claude Code warns that plugins can run code on your computer, with access to your files and shell. That is true for this plugin too: read below what it runs and sends.
 
@@ -80,7 +82,7 @@ Commands of the plugin's own program `iwera` (from `plugin/bin`):
 - `iwera odlacz`: disconnect.
 - `iwera wersja`: version and checksum (no network).
 
-These are not the only commands. The plugin's instructions also tell Claude Code to build your app in its folder and run it only on 127.0.0.1: for example it checks the port with `lsof`, checks the preview with `curl` to 127.0.0.1, starts the app server in the background (for example `npx --no expo start`, or `python3 -m http.server` bound to 127.0.0.1) and makes temporary files with `mktemp`. A phone simulator or emulator starts only when you ask for it or agree. New packages are installed only after your "yes" in Claude Code, where possible without install scripts; for a new Expo app the instructions suggest the commands to you (for example `npx create-expo-app`, `npx expo install`, `npm install --ignore-scripts`) and you run them yourself. The instructions also tell Claude Code to use `git` in your app folder: `git init` when there is no repository yet, a separate branch for each task, commits, and a merge into the main branch only after you approve the result on your project page. They tell it not to run `git push` unless an approved step names it, and even then only after your "yes" in Claude Code. Each of these commands also goes through the approval window, so read it before you choose.
+These are not the only commands. The plugin's instructions also tell Claude Code to build your app in its folder and run it only on 127.0.0.1: for example it checks the port with `lsof` (on Windows with `Get-NetTCPConnection` in PowerShell, called from Git Bash), checks the preview with `curl` to 127.0.0.1, starts the app server in the background (for example `npx --no expo start`, or `python3 -m http.server` bound to 127.0.0.1; on Windows `python` or `py -3` if that is the name of Python 3) and makes temporary files with `mktemp`. A phone simulator or emulator starts only when you ask for it or agree. New packages are installed only after your "yes" in Claude Code, where possible without install scripts; for a new Expo app the instructions suggest the commands to you (for example `npx create-expo-app`, `npx expo install`, `npm install --ignore-scripts`) and you run them yourself. The instructions also tell Claude Code to use `git` in your app folder: `git init` when there is no repository yet, a separate branch for each task, commits, and a merge into the main branch only after you approve the result on your project page. They tell it not to run `git push` unless an approved step names it, and even then only after your "yes" in Claude Code. Each of these commands also goes through the approval window, so read it before you choose.
 
 ## What the plugin sends and where
 
@@ -93,11 +95,16 @@ What it sends:
 - What Claude Code writes for the project page: chat replies, task status and progress notes, decision tiles (plans and results), the feature map of your app and the local preview address (`http://127.0.0.1:<port>`). The content always goes from a file, never from command arguments. The plugin's instructions tell Claude Code never to send code, `.env` files, keys, passwords or tokens.
 - With every request: the plugin version and a session id while listening. Requests to the Iwera service on the internet also carry its public key (it is public by design).
 
-What it saves on your computer: in `~/.iwera` (readable only by you) the keys, the list of connected folders, session ids, which project each Claude Code conversation listens to, the ids of decision tiles this computer created, and a list of every folder this computer has ever connected (`~/.iwera/znane`, kept even after `iwera odlacz --wszystko`, so that you can connect such a folder again later, while an `.iwera.json` this computer did not write is still refused). In the app folder it saves `.iwera.json` (the server address, the project id and the language, no secrets).
+What it saves on your computer: in `~/.iwera` (on a Mac readable only by you; on Windows it is the `.iwera` folder in `C:\Users\<name>`, protected by the permissions of your user profile) the keys, the list of connected folders, session ids, which project each Claude Code conversation listens to, the ids of decision tiles this computer created, and a list of every folder this computer has ever connected (`~/.iwera/znane`, kept even after `iwera odlacz --wszystko`, so that you can connect such a folder again later, while an `.iwera.json` this computer did not write is still refused). In the app folder it saves `.iwera.json` (the server address, the project id and the language, no secrets).
 
 ## The watcher
 
 The plugin has one background watcher (`plugin/monitors/monitors.json`). It starts when you run `/iwera:start` and runs `iwera czuwaj`: at regular intervals (from 2 seconds to 2 minutes, as the server sets) it asks the Iwera service whether there is something new for this project. It prints only fixed lines, such as "IWERA: new instructions (2). Run: iwera skrzynka". Claude Code receives these lines as notifications, so they reach Claude. The watcher runs with your user's permissions, outside the sandbox, like any program you start yourself.
+
+## Known limits on Windows
+
+- The plugin tells Claude Code conversations apart by the Claude Code process number (`CLAUDE_PID`, set by Claude Code 2.1.214 or later). With an older Claude Code, all conversations on the computer share one listening session, so use one conversation with Iwera at a time. If two conversations at once get mixed up, do the same.
+- If the watcher does not start, the plugin's instructions use the fallback way of listening (`iwera czekaj`), as on a Mac.
 
 ## Disconnect and uninstall
 
