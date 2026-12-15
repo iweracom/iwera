@@ -936,6 +936,7 @@ czytaj_puls() {
 linia_nowe() { m "IWERA: nowe polecenia ($1). Uruchom: iwera skrzynka" "IWERA: new instructions ($1). Run: iwera skrzynka"; }
 linia_stop() { m "IWERA: słuchanie przejęła inna sesja Claude Code. Ta sesja już nie słucha." "IWERA: another Claude Code session took over listening. This session no longer listens."; }
 linia_odlaczony() { m "IWERA: łącznik odłączony (klucz odwołany albo skasowany). Ta sesja już nie słucha." "IWERA: connector disconnected (key revoked or deleted). This session no longer listens."; }
+linia_czujka_windows() { m "IWERA: na Windows czujka nie zna numeru tej rozmowy (brak CLAUDE_PID) i nie słucha. Słuchaj pętlą zapasową: until iwera czekaj; do :; done" "IWERA: on Windows the watcher does not know this conversation's number (no CLAUDE_PID) and does not listen. Listen with the fallback loop: until iwera czekaj; do :; done"; }
 linia_brak_sieci() { m "IWERA: brak połączenia z serwerem Iwery. Ponawiam co 30 s." "IWERA: no connection to the Iwera server. Retrying every 30 s."; }
 linia_wrocilo() { m "IWERA: połączenie z serwerem Iwery wróciło." "IWERA: connection to the Iwera server is back."; }
 linia_stara() { m "IWERA: zaktualizuj wtyczkę Iwery (serwer nie przyjmuje tej wersji). Ta sesja już nie słucha." "IWERA: update the Iwera plugin (the server no longer accepts this version). This session no longer listens."; }
@@ -954,6 +955,10 @@ znacznik() { # znacznik PLIK: pid i czas ostatniego pulsu (dla „iwera stan”)
 
 cmd_czuwaj() {
   [ $# -eq 0 ] || uzycie
+  # Windows: Claude Code podaje CLAUDE_PID narzędziu Bash, ale nie czujce (narzędzie Monitor). Bez niej czujka nie wie,
+  # której rozmowy słucha (c0 zamiast c<PID>): kończy się jedną linią (w języku projektu, gdy folder ma .iwera.json)
+  # zamiast czekać po cichu albo słuchać starej sesji c0.
+  if [ "$WINDOWS" = 1 ] && ! pasuje '^[1-9][0-9]{0,9}$' "${CLAUDE_PID:-}"; then wczytaj_konf || :; linia_czujka_windows; exit 0; fi
   # Czujka rusza razem z umiejętnością start: często zanim folder jest połączony. Czekam po cichu.
   while :; do
     if wczytaj_konf && [ -n "$ADRES" ] && [ -f "$(plik_klucza)" ] && [ -f "$(plik_sesji)" ]; then break; fi

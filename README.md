@@ -3,15 +3,15 @@
 Iwera (https://iwera.com) is a free website where you describe the app you want and build it step by step with your own Claude Code. This plugin connects Claude Code on your computer to your project on Iwera: Claude Code reads your instructions, tasks and decisions from the project page, builds the app in a folder on your computer and reports progress back to the page.
 
 Version: **0.2.1**
-SHA-256 of `plugin/bin/iwera`: `bd6e1bea26c552959e873df90820b94b2f7d4782fa20398a0079b98627928171`
+SHA-256 of `plugin/bin/iwera`: `ab1747a6f6d373a24c2273159dabbfb1dcf739de8a5fd4c03736c693f0761f6f`
 
 ## Requirements
 
-- macOS with the Terminal app, or Windows 10 or 11 with Git for Windows installed (https://git-scm.com/download/win; it adds Git Bash, git and curl). Linux is not tested yet.
+- macOS with the Terminal app, or Windows 10 or 11 with Git for Windows installed (https://git-scm.com/download/win; it adds Git Bash, git and curl; Windows support is still being tested, see below). Linux is not tested yet.
 - Claude Code running in a terminal (check with `claude --version`).
 - `curl` (already on macOS, comes with Git for Windows).
 
-On Windows, Claude Code runs the plugin's commands in Git Bash, so install Git for Windows first and then start a new Claude Code session. Windows support is new in version 0.2.1. You can also run Claude Code inside WSL on Windows; there the plugin works as on Linux, which is not tested yet.
+On Windows, Claude Code runs the plugin's commands in Git Bash, so install Git for Windows first and then start a new Claude Code session. Windows support is new in version 0.2.1 and is still being tested: it is not confirmed on a real Windows computer yet. You can also run Claude Code inside WSL on Windows; there the plugin works as on Linux, which is not tested yet.
 
 ## Install
 
@@ -104,7 +104,7 @@ The plugin has one background watcher (`plugin/monitors/monitors.json`). It star
 ## Known limits on Windows
 
 - The plugin tells Claude Code conversations apart by the Claude Code process number (`CLAUDE_PID`, set by Claude Code 2.1.214 or later). With an older Claude Code, all conversations on the computer share one listening session, so use one conversation with Iwera at a time. If two conversations at once get mixed up, do the same.
-- If the watcher does not start, the plugin's instructions use the fallback way of listening (`iwera czekaj`), as on a Mac.
+- Claude Code does not give the watcher its process number, so on Windows the watcher usually stops at once with one line ("IWERA: on Windows the watcher does not know this conversation's number…"). The plugin's instructions then listen with the fallback loop (`iwera czekaj`) run by Claude Code through the Bash tool, which does get `CLAUDE_PID`.
 
 ## Disconnect and uninstall
 
