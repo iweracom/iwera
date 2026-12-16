@@ -3,15 +3,15 @@
 Iwera (https://iwera.com) is a free website where you describe the app you want and build it step by step with your own Claude Code. This plugin connects Claude Code on your computer to your project on Iwera: Claude Code reads your instructions, tasks and decisions from the project page, builds the app in a folder on your computer and reports progress back to the page.
 
 Version: **0.2.1**
-SHA-256 of `plugin/bin/iwera`: `ab1747a6f6d373a24c2273159dabbfb1dcf739de8a5fd4c03736c693f0761f6f`
+SHA-256 of `plugin/bin/iwera`: `89d95bb25fb8b0e92c7984a0494f029d46cc945763a9c883ec1e0df80fc781df`
 
 ## Requirements
 
-- macOS with the Terminal app, or Windows 10 or 11 with Git for Windows installed (https://git-scm.com/download/win; it adds Git Bash, git and curl; Windows support is still being tested, see below). Linux is not tested yet.
-- Claude Code running in a terminal (check with `claude --version`).
+- macOS with the Terminal app, or Windows 11 with Git for Windows installed (https://git-scm.com/install/windows; it adds Git Bash, git and curl). Windows 10 and Linux are not tested yet.
+- Claude Code 2.1.347 or later, running in a terminal (check with `claude --version`).
 - `curl` (already on macOS, comes with Git for Windows).
 
-On Windows, Claude Code runs the plugin's commands in Git Bash, so install Git for Windows first and then start a new Claude Code session. Windows support is new in version 0.2.1 and is still being tested: it is not confirmed on a real Windows computer yet. You can also run Claude Code inside WSL on Windows; there the plugin works as on Linux, which is not tested yet.
+Windows is supported from version 0.2.1. Claude Code runs the plugin's commands in Git Bash, so install Git for Windows first and then start a new Claude Code session. A pre-release build of 0.2.1 was tested on Windows 11 Home with Git for Windows 2.56.1 and Claude Code 2.1.347: connecting, listening, chat, the feature map, decision tiles, tasks, the local preview and disconnecting all worked. On Windows the plugin listens for new instructions with a fallback loop, not with the watcher (see "Known limits on Windows" below). You can also run Claude Code inside WSL on Windows; there the plugin works as on Linux, which is not tested yet.
 
 ## Install
 
@@ -48,7 +48,7 @@ When you install, Claude Code warns that plugins can run code on your computer, 
 
 ## Check that you have the same program
 
-In a Claude Code session where the plugin is enabled, ask Claude Code to run `iwera wersja`. It prints two lines: the version and the SHA-256 checksum of the program file. Both must match the version and checksum at the top of this page. A different checksum means the program was changed: do not connect it to your project and write to contact@iwera.com.
+In a Claude Code session where the plugin is enabled, ask Claude Code to run `iwera version` (the old name `iwera wersja` also works). It prints two lines: the version and the SHA-256 checksum of the program file. Both must match the version and checksum at the top of this page. A different checksum means the program was changed: do not connect it to your project and write to contact@iwera.com.
 
 ## Updates
 
@@ -61,7 +61,7 @@ You can turn on automatic updates for this marketplace in `/plugin` > **Marketpl
 
 The plugin has a fixed version number, so you get a new release only when we publish a new version, not with every change in this repository.
 
-If the program says "Update the Iwera plugin: the server no longer accepts this connector version", the Iwera server needs a newer plugin. The server saved nothing. Update as above, then ask Claude Code to run `iwera wersja` to check the version. A new connection code does not help.
+If the program says "Update the Iwera plugin: the server no longer accepts this connector version", the Iwera server needs a newer plugin. The server saved nothing. Update as above, then ask Claude Code to run `iwera version` to check the version. A new connection code does not help.
 
 ## Approvals in Claude Code
 
@@ -69,18 +69,20 @@ Claude Code asks before it runs a command. The window has three choices: "Yes", 
 
 - "Yes" allows this one command.
 - "Yes, and don't ask again" saves a permanent rule for this project (in `.claude/settings.local.json` at the root of the git repository) for every command that starts with the prefix shown in the window. The rule also works in later sessions.
-- Read the prefix in the window before you choose. It may be narrow (for example `iwera zapisz *`) or broad (`iwera *`), and a broad one also covers connecting and switching projects.
-- Never choose "don't ask again" when connecting the computer to a project (`iwera polacz`, also with `--potwierdz` or `--zamien`), nor when disconnecting (`iwera odlacz`, because the same rule would also cover `iwera odlacz --wszystko`), and never for the prefix `iwera *`. Answer "Yes" each time instead.
+- Read the prefix in the window before you choose. It may be narrow (for example `iwera write *`) or broad (`iwera *`), and a broad one also covers connecting and switching projects.
+- Never choose "don't ask again" when connecting the computer to a project (`iwera connect`, also with `--confirm` or `--replace`; old name `iwera polacz`, also with `--potwierdz` or `--zamien`), nor when disconnecting (`iwera disconnect` or the old `iwera odlacz`, because the same rule would also cover `--all`, which disconnects every project on the computer), and never for the prefix `iwera *`. Answer "Yes" each time instead.
 
-Commands of the plugin's own program `iwera` (from `plugin/bin`):
+Commands of the plugin's own program `iwera` (from `plugin/bin`). Since version 0.2.1 the names are English; the old Polish names in brackets still work the same way, so nothing stops working after an update:
 
-- `iwera polacz CODE`, `iwera polacz --potwierdz`, `iwera polacz --anuluj`, `iwera polacz CODE --zamien`: connect this folder to a project.
+- `iwera connect CODE`, `iwera connect --confirm`, `iwera connect --cancel`, `iwera connect CODE --replace` (`polacz`, `--potwierdz`, `--anuluj`, `--zamien`): connect this folder to a project.
 - `iwera start --model "<name>"`: tell the page that this conversation is listening.
-- `iwera skrzynka`, `iwera czytaj <collection> [id]`: read instructions, tasks and decisions from the project.
-- `iwera zapisz <file.json>`, `iwera mapa <file.json>`: send replies, task progress, decision tiles and the feature map.
-- `iwera wystawiony <id>`, `iwera stan`, `iwera czekaj`: local checks and a fallback way of listening.
-- `iwera odlacz`: disconnect.
-- `iwera wersja`: version and checksum (no network).
+- `iwera inbox`, `iwera read <collection> [id]` (`skrzynka`, `czytaj`): read instructions, tasks and decisions from the project.
+- `iwera write <file.json>`, `iwera map <file.json>` (`zapisz`, `mapa`): send replies, task progress, decision tiles and the feature map.
+- `iwera issued <id>`, `iwera status`, `iwera wait` (`wystawiony`, `stan`, `czekaj`): local checks and the fallback way of listening.
+- `iwera disconnect` (`odlacz`; options `--project <id>` and `--all`, old `--projekt` and `--wszystko`): disconnect.
+- `iwera version` (`wersja`): version and checksum (no network).
+
+The plugin's skills in Claude Code are `/iwera:start` (connect or resume) and `/iwera:disconnect`; Claude Code also uses the skills build, map, preview and approvals by itself. Before 0.2.1 the disconnect skill was called `/iwera:odlacz`.
 
 These are not the only commands. The plugin's instructions also tell Claude Code to build your app in its folder and run it only on 127.0.0.1: for example it checks the port with `lsof` (on Windows with `Get-NetTCPConnection` in PowerShell, called from Git Bash), checks the preview with `curl` to 127.0.0.1, starts the app server in the background (for example `npx --no expo start`, or `python3 -m http.server` bound to 127.0.0.1; on Windows `python` or `py -3` if that is the name of Python 3) and makes temporary files with `mktemp`. A phone simulator or emulator starts only when you ask for it or agree. New packages are installed only after your "yes" in Claude Code, where possible without install scripts; for a new Expo app the instructions suggest the commands to you (for example `npx create-expo-app`, `npx expo install`, `npm install --ignore-scripts`) and you run them yourself. The instructions also tell Claude Code to use `git` in your app folder: `git init` when there is no repository yet, a separate branch for each task, commits, and a merge into the main branch only after you approve the result on your project page. They tell it not to run `git push` unless an approved step names it, and even then only after your "yes" in Claude Code. Each of these commands also goes through the approval window, so read it before you choose.
 
@@ -95,22 +97,23 @@ What it sends:
 - What Claude Code writes for the project page: chat replies, task status and progress notes, decision tiles (plans and results), the feature map of your app and the local preview address (`http://127.0.0.1:<port>`). The content always goes from a file, never from command arguments. The plugin's instructions tell Claude Code never to send code, `.env` files, keys, passwords or tokens.
 - With every request: the plugin version and a session id while listening. Requests to the Iwera service on the internet also carry its public key (it is public by design).
 
-What it saves on your computer: in `~/.iwera` (on a Mac readable only by you; on Windows it is the `.iwera` folder in `C:\Users\<name>`, protected by the permissions of your user profile) the keys, the list of connected folders, session ids, which project each Claude Code conversation listens to, the ids of decision tiles this computer created, and a list of every folder this computer has ever connected (`~/.iwera/znane`, kept even after `iwera odlacz --wszystko`, so that you can connect such a folder again later, while an `.iwera.json` this computer did not write is still refused). In the app folder it saves `.iwera.json` (the server address, the project id and the language, no secrets).
+What it saves on your computer: in `~/.iwera` (on a Mac readable only by you; on Windows it is the `.iwera` folder in `C:\Users\<name>`, protected by the permissions of your user profile) the keys, the list of connected folders, session ids, which project each Claude Code conversation listens to, the ids of decision tiles this computer created, and a list of every folder this computer has ever connected (`~/.iwera/znane`, kept even after `iwera disconnect --all`, so that you can connect such a folder again later, while an `.iwera.json` this computer did not write is still refused). In the app folder it saves `.iwera.json` (the server address, the project id and the language, no secrets).
 
 ## The watcher
 
-The plugin has one background watcher (`plugin/monitors/monitors.json`). It starts when you run `/iwera:start` and runs `iwera czuwaj`: at regular intervals (from 2 seconds to 2 minutes, as the server sets) it asks the Iwera service whether there is something new for this project. It prints only fixed lines, such as "IWERA: new instructions (2). Run: iwera skrzynka". Claude Code receives these lines as notifications, so they reach Claude. The watcher runs with your user's permissions, outside the sandbox, like any program you start yourself.
+The plugin has one background watcher (`plugin/monitors/monitors.json`). It starts when you run `/iwera:start` and runs `iwera watch`: at regular intervals (from 2 seconds to 2 minutes, as the server sets) it asks the Iwera service whether there is something new for this project. It prints only fixed lines, such as "IWERA: new instructions (2). Run: iwera inbox". Claude Code receives these lines as notifications, so they reach Claude. The watcher runs with your user's permissions, outside the sandbox, like any program you start yourself. On Windows the watcher stops at once and the fallback loop listens instead (see below).
 
 ## Known limits on Windows
 
-- The plugin tells Claude Code conversations apart by the Claude Code process number (`CLAUDE_PID`, set by Claude Code 2.1.214 or later). With an older Claude Code, all conversations on the computer share one listening session, so use one conversation with Iwera at a time. If two conversations at once get mixed up, do the same.
-- Claude Code does not give the watcher its process number, so on Windows the watcher usually stops at once with one line ("IWERA: on Windows the watcher does not know this conversation's number…"). The plugin's instructions then listen with the fallback loop (`iwera czekaj`) run by Claude Code through the Bash tool, which does get `CLAUDE_PID`.
+- The plugin tells Claude Code conversations apart by the Claude Code process number (`CLAUDE_PID`, which Claude Code sets). If two conversations at once get mixed up, use one conversation with Iwera at a time.
+- On Windows the watcher does not listen. In the test on Windows 11 it never reported in, so from 0.2.1 it stops at once on Windows (with the line "IWERA: on Windows the watcher does not listen; the fallback loop does…", which you may or may not see). Instead, right after `iwera start` the plugin's instructions tell Claude Code to start the fallback loop (`until iwera wait; do :; done`) in the background through the Bash tool. When a new instruction arrives, the loop ends with one fixed line; Claude Code reads the inbox and starts the loop again before it works on the instruction. In the test, a message from the page reached Claude Code within about 12 seconds.
+- `iwera status` on Windows shows `czujka=nie` (watcher off) as normal; `petla=dziala` means the fallback loop is listening.
 
 ## Disconnect and uninstall
 
-- Disconnect this folder: in Claude Code type `/iwera:odlacz` (or ask Claude Code to run `iwera odlacz`). The key is revoked on the server and deleted from the computer when no other folder of this project uses it.
-- Disconnect all projects on this computer: `iwera odlacz --wszystko`.
-- Disconnect one project when its folder is gone: `iwera odlacz --projekt <project id>`.
+- Disconnect this folder: in Claude Code type `/iwera:disconnect` (or ask Claude Code to run `iwera disconnect`). The key is revoked on the server and deleted from the computer when no other folder of this project uses it.
+- Disconnect all projects on this computer: `iwera disconnect --all`.
+- Disconnect one project when its folder is gone: `iwera disconnect --project <project id>`.
 - You can also disconnect a computer on the Iwera project page.
 - Uninstall the plugin: in Claude Code type `/plugin`, open **Installed**, choose **iwera** and remove it. After uninstalling you can delete the `~/.iwera` folder, which also removes the list of folders in `~/.iwera/znane`. The code of your app stays in its folder.
 

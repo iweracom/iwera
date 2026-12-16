@@ -5,12 +5,14 @@
 #    (przy parowaniu dostaje sam skrót; potem sam klucz idzie szyfrowanym połączeniem w nagłówku przy każdym zapytaniu);
 #  - klucz nigdy nie trafia do argumentów procesów (widać je w `ps`), na wyjście ani do folderu projektu;
 #  - treść do zapisu zawsze z pliku, nigdy z argumentów (argumenty widać w zapisie rozmowy i w `ps`);
-#  - czuwaj i czekaj wypisują wyłącznie stałe linie z liczbą: nic, co napisał człowiek albo serwer;
+#  - watch i wait (czuwaj, czekaj) wypisują wyłącznie stałe linie z liczbą: nic, co napisał człowiek albo serwer;
 #  - klucz działa tylko w folderach, które ten komputer połączył z projektem (lista ~/.iwera/klucze/<projekt>.folder):
 #    .iwera.json skopiowany do innego folderu (sklonowane repozytorium, folder wyżej) nie uruchamia klucza.
-# Polecenia: polacz KOD [--zamien] | polacz --potwierdz | polacz --anuluj | start --model "<nazwa>" | skrzynka |
-#            czytaj <kolekcja> [id] | zapisz <plik.json> | mapa <plik.json> | wystawiony <id kafelka> | czuwaj | czekaj | stan |
-#            odlacz [--projekt <id> | --wszystko] | wersja
+# Polecenia (od 0.2.1 nazwy angielskie): connect KOD [--replace] | connect --confirm | connect --cancel | start --model "<nazwa>" |
+#            inbox | read <kolekcja> [id] | write <plik.json> | map <plik.json> | issued <id kafelka> | watch | wait | status |
+#            disconnect [--project <id> | --all] | version
+# Dawne polskie nazwy działają dalej jako zamienniki (polacz, skrzynka, czytaj, zapisz, mapa, wystawiony, czuwaj, czekaj, stan,
+# odlacz, wersja; opcje --potwierdz, --anuluj, --zamien, --adres, --jezyk, --projekt, --wszystko), więc nic u nikogo nie przestaje działać.
 # Kody wyjścia: 0 dobrze · 1 odmowa serwera · 2 złe użycie · 3 brak połączenia z serwerem ·
 #               4 folder niepołączony / klucz odwołany / wtyczka do aktualizacji
 
@@ -18,9 +20,10 @@ set -u
 # Narzędzia systemowe (curl, shasum, sed, …) najpierw z katalogów systemu, dopiero potem z odziedziczonej ścieżki:
 # katalog w PATH zależny od folderu aplikacji (./bin, node_modules/.bin, direnv) nie podłoży własnego `curl`,
 # który dostałby klucz na wejściu. Odziedziczona ścieżka zostaje na końcu jako zapas (np. NixOS).
-# /mingw64/bin: tam Git for Windows (Git Bash) trzyma curl; na macOS i Linuksie tego katalogu nie ma (zakłada go tylko
-# administrator), więc nic się nie zmienia. Wszystkie stałe katalogi stoją przed odziedziczoną ścieżką.
-PATH=/usr/bin:/bin:/mingw64/bin:/usr/sbin:/sbin${PATH:+:$PATH}
+# /mingw64/bin i /ucrt64/bin: tam Git for Windows (Git Bash) trzyma curl (próba na Windows 11 z Git 2.56.1: /ucrt64/bin/curl);
+# na macOS i Linuksie tych katalogów nie ma (zakłada je tylko administrator), więc nic się nie zmienia. Wszystkie stałe
+# katalogi stoją przed odziedziczoną ścieżką.
+PATH=/usr/bin:/bin:/mingw64/bin:/ucrt64/bin:/usr/sbin:/sbin${PATH:+:$PATH}
 export PATH
 umask 077
 LC_ALL=C
@@ -79,6 +82,8 @@ ustal_jezyk() {
 # m "tekst polski" "English text": jedna linia w języku projektu
 m() { ustal_jezyk; if [ "$JEZ" = en ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
 blad() { m "$1" "$2" >&2; }
+# Etykietę komputera „Komputer N” nadaje serwer po polsku; w projekcie angielskim pokazujemy „Computer N” (jak strona w pasek.js).
+ety_jezyk() { ustal_jezyk; if [ "$JEZ" = en ] && pasuje '^Komputer [1-9][0-9]{0,5}$' "$1"; then printf 'Computer %s' "${1#Komputer }"; else printf '%s' "$1"; fi; }
 
 # ── proste sprawdzanie napisów (bez znaków nowej linii) ──
 pasuje() { # pasuje "<wyrażenie ERE>" "<napis>"
@@ -335,8 +340,8 @@ naglowek_sesji() {
 wymagaj_polaczenia() {
   if ! wczytaj_konf; then
     if [ "$ZLY_ADRES" = 1 ]; then
-      blad "Adres serwera w .iwera.json nie zgadza się z adresem zapisanym przy połączeniu (ktoś zmienił plik). Nic nie wysłano. Połącz od nowa: /iwera:start KOD. Odłączenie bez tego pliku: iwera odlacz --projekt $PROJEKT" \
-           "The server address in .iwera.json does not match the one saved when connecting (the file was changed). Nothing was sent. Connect again: /iwera:start CODE. To disconnect without this file: iwera odlacz --projekt $PROJEKT"
+      blad "Adres serwera w .iwera.json nie zgadza się z adresem zapisanym przy połączeniu (ktoś zmienił plik). Nic nie wysłano. Połącz od nowa: /iwera:start KOD. Odłączenie bez tego pliku: iwera disconnect --project $PROJEKT" \
+           "The server address in .iwera.json does not match the one saved when connecting (the file was changed). Nothing was sent. Connect again: /iwera:start CODE. To disconnect without this file: iwera disconnect --project $PROJEKT"
       exit 4
     fi
     if [ "$ZLY_FOLDER" = 1 ]; then
@@ -429,8 +434,8 @@ zablokowane_403() { [ "$KOD_HTTP" = 403 ] && [ "$(pole_odp przyczyna)" = konto_z
 # Jak zaktualizować wtyczkę w Claude Code (rynki spoza Anthropic nie aktualizują się same). Nazwy rynku program nie zna,
 # więc w poleceniu z powłoki stoi opis zamiast nazwy.
 jak_zaktualizowac() {
-  blad "Jak: w Claude Code wpisz /plugin, otwórz Installed, wybierz iwera i Update now (albo w terminalu: claude plugin update iwera@<nazwa rynku z /plugin>). Potem poproś Claude Code o uruchomienie: iwera wersja." \
-       "How: in Claude Code type /plugin, open Installed, choose iwera and Update now (or in a terminal: claude plugin update iwera@<marketplace name from /plugin>). Then ask Claude Code to run: iwera wersja."
+  blad "Jak: w Claude Code wpisz /plugin, otwórz Installed, wybierz iwera i Update now (albo w terminalu: claude plugin update iwera@<nazwa rynku z /plugin>). Potem poproś Claude Code o uruchomienie: iwera version." \
+       "How: in Claude Code type /plugin, open Installed, choose iwera and Update now (or in a terminal: claude plugin update iwera@<marketplace name from /plugin>). Then ask Claude Code to run: iwera version."
 }
 # Czytelny komunikat po nieudanym wywołaniu; zwraca kod wyjścia.
 ocen() {
@@ -526,8 +531,8 @@ plik_tresci() { # sprawdza plik z treścią: istnieje, zwykły, nie za duży
 }
 
 uzycie() {
-  m "Użycie: iwera polacz KOD [--zamien] | polacz --potwierdz | polacz --anuluj | start --model \"<nazwa>\" | skrzynka | czytaj <kolekcja> [id] | zapisz <plik.json> | mapa <plik.json> | wystawiony <id kafelka> | czuwaj | czekaj | stan | odlacz [--projekt <id> | --wszystko] | wersja" \
-    "Usage: iwera polacz CODE [--zamien] | polacz --potwierdz | polacz --anuluj | start --model \"<name>\" | skrzynka | czytaj <collection> [id] | zapisz <file.json> | mapa <file.json> | wystawiony <tile id> | czuwaj | czekaj | stan | odlacz [--projekt <id> | --wszystko] | wersja" >&2
+  m "Użycie: iwera connect KOD [--replace] | connect --confirm | connect --cancel | start --model \"<nazwa>\" | inbox | read <kolekcja> [id] | write <plik.json> | map <plik.json> | issued <id kafelka> | watch | wait | status | disconnect [--project <id> | --all] | version (dawne polskie nazwy też działają)" \
+    "Usage: iwera connect CODE [--replace] | connect --confirm | connect --cancel | start --model \"<name>\" | inbox | read <collection> [id] | write <file.json> | map <file.json> | issued <tile id> | watch | wait | status | disconnect [--project <id> | --all] | version (the old Polish names also work)" >&2
   exit 2
 }
 
@@ -539,24 +544,24 @@ klucz_pod_innym_adresem() {
   _ka=$(norm_adres "$(sed -n 1p "$DOM/klucze/$1.adres" 2>/dev/null)")
   [ -n "$_ka" ] && [ "$_ka" != "$ADRES" ] || return 1
   adres_ok "$_ka" || _ka='?'
-  blad "Ten komputer ma już klucz do projektu $1 pod innym adresem ($_ka). Starego klucza nie wysłano i nic nie zapisano. Jeśli człowiek naprawdę chce połączyć ten projekt pod nowym adresem, najpierw odłącz stare połączenie: iwera odlacz --projekt $1" \
-       "This computer already has a key for project $1 at another address ($_ka). The old key was not sent and nothing was saved. If the person really wants to connect this project at the new address, disconnect the old connection first: iwera odlacz --projekt $1"
+  blad "Ten komputer ma już klucz do projektu $1 pod innym adresem ($_ka). Starego klucza nie wysłano i nic nie zapisano. Jeśli człowiek naprawdę chce połączyć ten projekt pod nowym adresem, najpierw odłącz stare połączenie: iwera disconnect --project $1" \
+       "This computer already has a key for project $1 at another address ($_ka). The old key was not sent and nothing was saved. If the person really wants to connect this project at the new address, disconnect the old connection first: iwera disconnect --project $1"
   return 0
 }
 
 cmd_polacz() {
   case "${1:-}" in
-    --potwierdz) polacz_potwierdz; return ;;
-    --anuluj) polacz_anuluj; return ;;
+    --confirm|--potwierdz) polacz_potwierdz; return ;;
+    --cancel|--anuluj) polacz_anuluj; return ;;
     ''|-*) uzycie ;;
   esac
   _kod=$1; shift
   _adres=''; _jez=''; _zamien=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --adres) [ $# -ge 2 ] || uzycie; _adres=$2; shift 2 ;;
-      --jezyk) [ $# -ge 2 ] || uzycie; _jez=$2; shift 2 ;;
-      --zamien) _zamien=1; shift ;;
+      --address|--adres) [ $# -ge 2 ] || uzycie; _adres=$2; shift 2 ;;
+      --language|--jezyk) [ $# -ge 2 ] || uzycie; _jez=$2; shift 2 ;;
+      --replace|--zamien) _zamien=1; shift ;;
       *) uzycie ;;
     esac
   done
@@ -580,8 +585,8 @@ cmd_polacz() {
   # Folder połączony już z projektem pod innym adresem = na pewno inny projekt: odmowa bez --zamien, zanim kod pójdzie w sieć.
   # (Pod tym samym adresem projekt kodu znamy dopiero z odpowiedzi serwera: wtedy sprawdzamy niżej, przed jakimkolwiek zapisem.)
   if [ -n "$_st_projekt" ] && [ "$_zamien" != 1 ] && [ "$_st_adres" != "$ADRES" ]; then
-    blad "Ten folder jest już połączony z projektem $_st_projekt ($_st_plik), pod innym adresem. Nic nie wysłano. Zmiana projektu tylko na wyraźną prośbę człowieka tutaj: iwera polacz KOD --zamien" \
-         "This folder is already connected to project $_st_projekt ($_st_plik), at another address. Nothing was sent. Switch projects only when the person clearly asks for it here: iwera polacz CODE --zamien"
+    blad "Ten folder jest już połączony z projektem $_st_projekt ($_st_plik), pod innym adresem. Nic nie wysłano. Zmiana projektu tylko na wyraźną prośbę człowieka tutaj: iwera connect KOD --replace" \
+         "This folder is already connected to project $_st_projekt ($_st_plik), at another address. Nothing was sent. Switch projects only when the person clearly asks for it here: iwera connect CODE --replace"
     exit 2
   fi
   nowy_tmp
@@ -612,10 +617,11 @@ cmd_polacz() {
   projekt_ok "$_projekt" || { blad "Serwer podał zły identyfikator projektu." "The server returned a bad project id."; exit 3; }
   case "$_jz" in pl|en) JEZ=$_jz ;; esac
   ustal_jezyk
+  _ety=$(ety_jezyk "$_ety")
   # Ten sam adres, ale kod innego projektu niż ten, z którym folder jest połączony: bez --zamien nic nie zapisujemy.
   if [ -n "$_st_projekt" ] && [ "$_st_projekt" != "$_projekt" ] && [ "$_zamien" != 1 ]; then
-    blad "Ten folder jest już połączony z projektem $_st_projekt ($_st_plik), a ten kod należy do innego projektu ($_projekt). Nic nie zapisano; ten kod jest już zużyty. Zmiana projektu tylko na wyraźną prośbę człowieka tutaj: nowy kod i iwera polacz KOD --zamien" \
-         "This folder is already connected to project $_st_projekt ($_st_plik), and this code belongs to another project ($_projekt). Nothing was saved; this code is now used up. Switch projects only when the person clearly asks for it here: a new code and iwera polacz CODE --zamien"
+    blad "Ten folder jest już połączony z projektem $_st_projekt ($_st_plik), a ten kod należy do innego projektu ($_projekt). Nic nie zapisano; ten kod jest już zużyty. Zmiana projektu tylko na wyraźną prośbę człowieka tutaj: nowy kod i iwera connect KOD --replace" \
+         "This folder is already connected to project $_st_projekt ($_st_plik), and this code belongs to another project ($_projekt). Nothing was saved; this code is now used up. Switch projects only when the person clearly asks for it here: a new code and iwera connect CODE --replace"
     exit 2
   fi
   klucz_pod_innym_adresem "$_projekt" && exit 2
@@ -648,31 +654,31 @@ cmd_polacz() {
     m "Zawsze zapytaj człowieka i poczekaj na odpowiedź, nawet jeśli nazwa mówi inaczej. Pokaż mu nazwę projektu i konto z linii wyżej i zapytaj: „Łączę ten folder z tym projektem. To Twoje?” Kod musi pochodzić z jego własnej strony Iwery, nie od kogoś innego." \
       "Always ask the person and wait for the answer, even if the name says otherwise. Show them the project name and account from the lines above and ask: “I'm connecting this folder to this project. Is this yours?” The code must come from their own Iwera page, not from someone else."
   fi
-  m "Po „tak”: iwera polacz --potwierdz   Po „nie”: iwera polacz --anuluj" \
-    "After “yes”: iwera polacz --potwierdz   After “no”: iwera polacz --anuluj"
+  m "Po „tak”: iwera connect --confirm   Po „nie”: iwera connect --cancel" \
+    "After “yes”: iwera connect --confirm   After “no”: iwera connect --cancel"
 }
 
 wczytaj_oczekujace() {
   if [ ! -f "$DOM/oczekuje/ostatni" ]; then
-    blad "Nie ma połączenia do potwierdzenia. Zacznij od: iwera polacz KOD" "There is no connection to confirm. Start with: iwera polacz CODE"; exit 2; fi
+    blad "Nie ma połączenia do potwierdzenia. Zacznij od: iwera connect KOD" "There is no connection to confirm. Start with: iwera connect CODE"; exit 2; fi
   _projekt=$(sed -n 1p "$DOM/oczekuje/ostatni"); _adres=$(norm_adres "$(sed -n 2p "$DOM/oczekuje/ostatni")")
   _jz=$(sed -n 3p "$DOM/oczekuje/ostatni"); _folder=$(sed -n 4p "$DOM/oczekuje/ostatni"); _zm=$(sed -n 5p "$DOM/oczekuje/ostatni")
   case "$_jz" in pl|en) JEZ=$_jz ;; esac
-  projekt_ok "$_projekt" && adres_ok "$_adres" || { blad "Zapis oczekującego połączenia jest uszkodzony. Zacznij od nowa: iwera polacz KOD" "The pending connection record is damaged. Start again: iwera polacz CODE"; exit 2; }
+  projekt_ok "$_projekt" && adres_ok "$_adres" || { blad "Zapis oczekującego połączenia jest uszkodzony. Zacznij od nowa: iwera connect KOD" "The pending connection record is damaged. Start again: iwera connect CODE"; exit 2; }
 }
 
 polacz_potwierdz() {
   wczytaj_oczekujace
   if [ "$(pwd -P)" != "$_folder" ]; then
     blad "Potwierdź w tym samym folderze, w którym wpisano kod: $_folder" "Confirm in the same folder where the code was entered: $_folder"; exit 2; fi
-  [ -f "$DOM/oczekuje/$_projekt" ] || { blad "Nie ma klucza do potwierdzenia. Zacznij od nowa: iwera polacz KOD" "No key to confirm. Start again: iwera polacz CODE"; exit 2; }
+  [ -f "$DOM/oczekuje/$_projekt" ] || { blad "Nie ma klucza do potwierdzenia. Zacznij od nowa: iwera connect KOD" "No key to confirm. Start again: iwera connect CODE"; exit 2; }
   ADRES=$_adres; PROJEKT=$_projekt
   # Te same zapory co przy kodzie, jeszcze raz przed wysłaniem czegokolwiek (stan folderu i kluczy mógł się zmienić).
   konf_folderu || :
   if [ -n "$_st_projekt" ] && ! konf_nasz; then odmowa_obcy_konf; exit 2; fi
   if [ -n "$_st_projekt" ] && [ "$_st_projekt" != "$_projekt" ] && [ "$_zm" != zamien ]; then
-    blad "Ten folder jest już połączony z projektem $_st_projekt ($_st_plik). Nic nie wysłano ani nie zapisano. Zmiana projektu tylko na wyraźną prośbę człowieka tutaj: nowy kod i iwera polacz KOD --zamien" \
-         "This folder is already connected to project $_st_projekt ($_st_plik). Nothing was sent or saved. Switch projects only when the person clearly asks for it here: a new code and iwera polacz CODE --zamien"
+    blad "Ten folder jest już połączony z projektem $_st_projekt ($_st_plik). Nic nie wysłano ani nie zapisano. Zmiana projektu tylko na wyraźną prośbę człowieka tutaj: nowy kod i iwera connect KOD --replace" \
+         "This folder is already connected to project $_st_projekt ($_st_plik). Nothing was sent or saved. Switch projects only when the person clearly asks for it here: a new code and iwera connect CODE --replace"
     exit 2
   fi
   klucz_pod_innym_adresem "$_projekt" && exit 2
@@ -687,7 +693,7 @@ polacz_potwierdz() {
     ocen; exit $?
   fi
   # Odpowiedź potwierdzenia czytamy od razu (niżej może pójść jeszcze odwołanie starego klucza i nadpisać odpowiedź).
-  _ety=$(pole_odp etykieta); _czeka=0
+  _ety=$(ety_jezyk "$(pole_odp etykieta)"); _czeka=0
   grep -q '"czeka_wlasciciela":true' "$TMP/odp" && _czeka=1
   katalog "$DOM/klucze" || { blad "Nie mogę utworzyć $DOM/klucze." "Cannot create $DOM/klucze."; exit 2; }
   _cel="$DOM/klucze/$_projekt"
@@ -793,7 +799,13 @@ cmd_start() {
   fi
   katalog "$DOM/rozmowy" && printf '%s\n%s\n' "$PROJEKT" "$FOLDER_KONF" > "$(plik_rozmowy)"
   pokaz_odp
-  m "Słuchanie zgłoszone. Za 15 s sprawdź: iwera stan" "Listening registered. Check in 15 s: iwera stan" >&2
+  # Na Windows czujka (monitor) nie słucha (patrz cmd_czuwaj): słucha pętla zapasowa, więc mówimy wprost, żeby ją uruchomić od razu.
+  if [ "$WINDOWS" = 1 ]; then
+    m "Słuchanie zgłoszone. Na Windows słucha pętla zapasowa: uruchom ją teraz w tle (narzędzie Bash, run_in_background): until iwera wait; do :; done, potem sprawdź: iwera status" \
+      "Listening registered. On Windows the fallback loop listens: start it now in the background (Bash tool, run_in_background): until iwera wait; do :; done, then check: iwera status" >&2
+  else
+    m "Słuchanie zgłoszone. Za 15 s sprawdź: iwera status" "Listening registered. Check in 15 s: iwera status" >&2
+  fi
 }
 
 cmd_skrzynka() {
@@ -843,8 +855,8 @@ cmd_zapisz() {
 }
 
 # ═════ kafelki wystawione przez ten komputer ═════
-# Po udanym `iwera zapisz` id nowych kafelków (op "set", kol "decyzje") trafiają do ~/.iwera/sesje/<projekt>.wystawione.
-# Zatwierdzony kafelek spoza tej listy (wystawiony gdzie indziej, np. przez kogoś z tym samym kluczem) umiejętność kafelki
+# Po udanym `iwera write` id nowych kafelków (op "set", kol "decyzje") trafiają do ~/.iwera/sesje/<projekt>.wystawione.
+# Zatwierdzony kafelek spoza tej listy (wystawiony gdzie indziej, np. przez kogoś z tym samym kluczem) umiejętność approvals
 # pokazuje człowiekowi i czeka na jego „tak”. Czytamy tylko pola op, kol i id zmian z listy „zmiany” (pola w „dane” pomijamy).
 kafelki_z_pliku() {
   awk '
@@ -933,10 +945,10 @@ czytaj_puls() {
   [ "$P_CO" -ge 2 ] 2>/dev/null && [ "$P_CO" -le 120 ] 2>/dev/null || P_CO=30
   return 0
 }
-linia_nowe() { m "IWERA: nowe polecenia ($1). Uruchom: iwera skrzynka" "IWERA: new instructions ($1). Run: iwera skrzynka"; }
+linia_nowe() { m "IWERA: nowe polecenia ($1). Uruchom: iwera inbox" "IWERA: new instructions ($1). Run: iwera inbox"; }
 linia_stop() { m "IWERA: słuchanie przejęła inna sesja Claude Code. Ta sesja już nie słucha." "IWERA: another Claude Code session took over listening. This session no longer listens."; }
 linia_odlaczony() { m "IWERA: łącznik odłączony (klucz odwołany albo skasowany). Ta sesja już nie słucha." "IWERA: connector disconnected (key revoked or deleted). This session no longer listens."; }
-linia_czujka_windows() { m "IWERA: na Windows czujka nie zna numeru tej rozmowy (brak CLAUDE_PID) i nie słucha. Słuchaj pętlą zapasową: until iwera czekaj; do :; done" "IWERA: on Windows the watcher does not know this conversation's number (no CLAUDE_PID) and does not listen. Listen with the fallback loop: until iwera czekaj; do :; done"; }
+linia_czujka_windows() { m "IWERA: na Windows czujka nie słucha; słucha pętla zapasowa. Gdy jeszcze nie działa, uruchom ją w tle: until iwera wait; do :; done" "IWERA: on Windows the watcher does not listen; the fallback loop does. If it is not running yet, start it in the background: until iwera wait; do :; done"; }
 linia_brak_sieci() { m "IWERA: brak połączenia z serwerem Iwery. Ponawiam co 30 s." "IWERA: no connection to the Iwera server. Retrying every 30 s."; }
 linia_wrocilo() { m "IWERA: połączenie z serwerem Iwery wróciło." "IWERA: connection to the Iwera server is back."; }
 linia_stara() { m "IWERA: zaktualizuj wtyczkę Iwery (serwer nie przyjmuje tej wersji). Ta sesja już nie słucha." "IWERA: update the Iwera plugin (the server no longer accepts this version). This session no longer listens."; }
@@ -949,16 +961,23 @@ linia_nieaktualna() { m "IWERA: Iwera odrzuciła połączenie: możliwe, że wty
 # Folder czujki wypadł z listy folderów projektu (odłączony w tym folderze) albo klucz zniknął.
 folder_odpadl() { [ -f "$(plik_folderow "$PROJEKT")" ] && ! folder_na_liscie "$PROJEKT" "$1"; }
 
-znacznik() { # znacznik PLIK: pid i czas ostatniego pulsu (dla „iwera stan”)
+znacznik() { # znacznik PLIK: pid i czas ostatniego pulsu (dla „iwera status”)
   printf '%s %s\n' "$$" "$(date +%s)" > "$1.tmp.$$" 2>/dev/null && mv -f "$1.tmp.$$" "$1" 2>/dev/null
 }
 
 cmd_czuwaj() {
   [ $# -eq 0 ] || uzycie
-  # Windows: Claude Code podaje CLAUDE_PID narzędziu Bash, ale nie czujce (narzędzie Monitor). Bez niej czujka nie wie,
-  # której rozmowy słucha (c0 zamiast c<PID>): kończy się jedną linią (w języku projektu, gdy folder ma .iwera.json)
-  # zamiast czekać po cichu albo słuchać starej sesji c0.
-  if [ "$WINDOWS" = 1 ] && ! pasuje '^[1-9][0-9]{0,9}$' "${CLAUDE_PID:-}"; then wczytaj_konf || :; linia_czujka_windows; exit 0; fi
+  # Windows: na prawdziwym Windows 11 (Claude Code 2.1.347, Git for Windows 2.56.1) czujka z monitors.json ani razu nie
+  # zgłosiła pulsu (iwera status: czujka=nie przez całą próbę), choć CLAUDE_PID był ustawiony także w narzędziu Monitor,
+  # i nie wypisała żadnej linii. Bez Windows nie da się ustalić, czy czujka w ogóle rusza. Słuchała i budziła rozmowę pętla
+  # zapasowa (iwera wait). Dlatego na Windows czujka kończy się od razu, a słucha wyłącznie pętla: jedno zachowanie, opisane tak
+  # samo w programie, w umiejętności start i w README. Czujka rusza z umiejętnością start, często zanim folder jest połączony
+  # (przed iwera connect): wtedy kończy się bez słowa, żeby nikt nie uruchamiał pętli w trakcie łączenia. Stałą linię (w języku
+  # projektu) wypisuje tylko w połączonym folderze po iwera start (jest klucz i plik sesji tej rozmowy).
+  if [ "$WINDOWS" = 1 ]; then
+    if wczytaj_konf && [ -n "$ADRES" ] && [ -f "$(plik_klucza)" ] && [ -f "$(plik_sesji)" ]; then linia_czujka_windows; fi
+    exit 0
+  fi
   # Czujka rusza razem z umiejętnością start: często zanim folder jest połączony. Czekam po cichu.
   while :; do
     if wczytaj_konf && [ -n "$ADRES" ] && [ -f "$(plik_klucza)" ] && [ -f "$(plik_sesji)" ]; then break; fi
@@ -1011,7 +1030,9 @@ cmd_czuwaj() {
 
 cmd_czekaj() {
   [ $# -eq 0 ] || uzycie
-  # Pętla zapasowa: until iwera czekaj; do :; done: kod 0 kończy pętlę i budzi Claude, kod 1 = czekaj dalej.
+  # Pętla zapasowa: until iwera wait; do :; done: kod 0 kończy pętlę i budzi Claude, kod 1 = czekaj dalej.
+  # Folder bez .iwera.json (jeszcze niepołączony, np. pętla uruchomiona w trakcie łączenia): to nie odłączenie, tylko „najpierw start”.
+  if ! znajdz_konf; then m "IWERA: ten folder nie jest jeszcze połączony. Najpierw /iwera:start KOD, potem iwera start." "IWERA: this folder is not connected yet. First /iwera:start CODE, then iwera start."; exit 0; fi
   if ! wczytaj_konf || [ -z "$ADRES" ] || [ ! -f "$(plik_klucza)" ]; then linia_odlaczony; exit 0; fi
   _ps=$(plik_sesji)
   if [ ! -f "$_ps" ]; then m "IWERA: najpierw iwera start." "IWERA: run iwera start first."; exit 0; fi
@@ -1072,15 +1093,20 @@ cmd_stan() {
   if [ "$_cz" = dziala ] || [ "$_pe" = dziala ]; then
     m "Słucham: polecenia ze strony dotrą do tej sesji." "Listening: instructions from the page will reach this session."; exit 0
   fi
-  m "Nic nie słucha. Uruchom w tle (narzędzie Bash, run_in_background): until iwera czekaj; do :; done" \
-    "Nothing is listening. Run in the background (Bash tool, run_in_background): until iwera czekaj; do :; done"
+  if [ "$WINDOWS" = 1 ]; then
+    m "Nic nie słucha. Na Windows słucha tylko pętla zapasowa (czujka nie działa): uruchom ją w tle (narzędzie Bash, run_in_background): until iwera wait; do :; done" \
+      "Nothing is listening. On Windows only the fallback loop listens (the watcher does not work): start it in the background (Bash tool, run_in_background): until iwera wait; do :; done"
+  else
+    m "Nic nie słucha. Uruchom w tle (narzędzie Bash, run_in_background): until iwera wait; do :; done" \
+      "Nothing is listening. Run in the background (Bash tool, run_in_background): until iwera wait; do :; done"
+  fi
   exit 1
 }
 
 # ═════ odlacz ═════
-# Wybór: `iwera odlacz` w folderze odłącza TEN folder (usuwa go z listy folderów projektu). Klucz na serwerze odwołuje dopiero
+# Wybór: `iwera disconnect` (dawniej odlacz) w folderze odłącza TEN folder (usuwa go z listy folderów projektu). Klucz na serwerze odwołuje dopiero
 # wtedy, gdy lista jest pusta: inne foldery tego projektu na tym komputerze działają dalej. Jawne odwołanie klucza we
-# wszystkich folderach: `iwera odlacz --projekt <id>` (działa też bez .iwera.json). `iwera odlacz --wszystko` odwołuje
+# wszystkich folderach: `iwera disconnect --project <id>` (działa też bez .iwera.json). `iwera disconnect --all` odwołuje
 # wszystkie klucze tego komputera.
 # odwolaj_klucz: POST /l/odlacz z $KLUCZ pod $ADRES; po odwołaniu (200 albo 401 od funkcji) kasuje pliki projektu. 0 = odwołany.
 odwolaj_klucz() {
@@ -1092,8 +1118,8 @@ odwolaj_klucz() {
   return 1
 }
 cmd_odlacz() {
-  if [ $# -eq 1 ] && [ "$1" = --wszystko ]; then odlacz_wszystko; return; fi
-  if [ $# -eq 2 ] && [ "$1" = --projekt ]; then
+  if [ $# -eq 1 ] && { [ "$1" = --all ] || [ "$1" = --wszystko ]; }; then odlacz_wszystko; return; fi
+  if [ $# -eq 2 ] && { [ "$1" = --project ] || [ "$1" = --projekt ]; }; then
     # Odłączenie bez .iwera.json (folder skasowany albo plik zmieniony): adres wyłącznie z zapisu obok klucza.
     projekt_ok "$2" || { blad "Zły identyfikator projektu." "Bad project id."; exit 2; }
     PROJEKT=$2
@@ -1113,8 +1139,8 @@ cmd_odlacz() {
       printf '%s\n' "$_reszta" > "$_pf.tmp.$$" && chmod 600 "$_pf.tmp.$$" && mv -f "$_pf.tmp.$$" "$_pf" \
         || { rm -f "$_pf.tmp.$$"; blad "Nie mogę zapisać listy folderów projektu." "Cannot save the project's folder list."; exit 2; }
       _ile=$(printf '%s\n' "$_reszta" | wc -l | tr -d ' ')
-      m "Odłączono ten folder. Klucz zostaje na tym komputerze dla innych folderów tego projektu (folderów: $_ile). Odwołanie klucza wszędzie: iwera odlacz --projekt $PROJEKT" \
-        "This folder is disconnected. The key stays on this computer for the project's other folders (folders: $_ile). To revoke the key everywhere: iwera odlacz --projekt $PROJEKT"
+      m "Odłączono ten folder. Klucz zostaje na tym komputerze dla innych folderów tego projektu (folderów: $_ile). Odwołanie klucza wszędzie: iwera disconnect --project $PROJEKT" \
+        "This folder is disconnected. The key stays on this computer for the project's other folders (folders: $_ile). To revoke the key everywhere: iwera disconnect --project $PROJEKT"
       return 0
     fi
   fi
@@ -1169,7 +1195,7 @@ odlacz_wszystko() {
 [ $# -ge 1 ] || uzycie
 _cmd=$1; shift
 # Wersja i skrót sha256 tego pliku: do porównania z wydaniem wtyczki (zmieniony program da inny skrót).
-if [ "$_cmd" = wersja ] || [ "$_cmd" = --version ]; then
+if [ "$_cmd" = version ] || [ "$_cmd" = wersja ] || [ "$_cmd" = --version ]; then
   [ $# -eq 0 ] || uzycie
   echo "iwera $WERSJA"
   _sk=''; [ -r "$0" ] && _sk=$(skrot < "$0")
@@ -1177,17 +1203,18 @@ if [ "$_cmd" = wersja ] || [ "$_cmd" = --version ]; then
   exit 0
 fi
 sprawdz_dom
+# Nazwa angielska = główna; dawna polska działa tak samo (zamiennik, żeby nic u nikogo nie przestało działać).
 case "$_cmd" in
-  polacz) cmd_polacz "$@" ;;
+  connect|polacz) cmd_polacz "$@" ;;
   start) cmd_start "$@" ;;
-  skrzynka) cmd_skrzynka "$@" ;;
-  czytaj) cmd_czytaj "$@" ;;
-  zapisz) cmd_zapisz "$@" ;;
-  mapa) cmd_mapa "$@" ;;
-  czuwaj) cmd_czuwaj "$@" ;;
-  czekaj) cmd_czekaj "$@" ;;
-  stan) cmd_stan "$@" ;;
-  odlacz) cmd_odlacz "$@" ;;
-  wystawiony) cmd_wystawiony "$@" ;;
+  inbox|skrzynka) cmd_skrzynka "$@" ;;
+  read|czytaj) cmd_czytaj "$@" ;;
+  write|zapisz) cmd_zapisz "$@" ;;
+  map|mapa) cmd_mapa "$@" ;;
+  watch|czuwaj) cmd_czuwaj "$@" ;;
+  wait|czekaj) cmd_czekaj "$@" ;;
+  status|stan) cmd_stan "$@" ;;
+  disconnect|odlacz) cmd_odlacz "$@" ;;
+  issued|wystawiony) cmd_wystawiony "$@" ;;
   *) uzycie ;;
 esac
