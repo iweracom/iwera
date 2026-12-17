@@ -35,7 +35,7 @@ WINDOWS=0
 case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1 ;; esac
 CYGPATH=/usr/bin/cygpath
 
-WERSJA=0.2.2
+WERSJA=0.2.3
 # Katalog kluczy: zawsze $HOME/.iwera. IWERA_DOM i IWERA_SESJA_KLUCZ działają tylko w próbach (IWERA_PROBY=1): środowisko
 # sesji ustawia też folder (np. env w .claude/settings.json sklonowanego repozytorium), a taki folder nie może podłożyć
 # cudzego klucza ani przenieść kluczy do repozytorium.
@@ -315,6 +315,16 @@ kto_sesja() {
   printf 'c0'
 }
 plik_sesji() { printf '%s/sesje/%s.%s' "$DOM" "$PROJEKT" "$(kto_sesja)"; }
+# Znacznik „komputer odłączony na stronie”: pusty plik, zapisywany wyłącznie po 401 „unauthenticated” (czujka, pętla,
+# iwera start, iwera status). Kasują go: udane nowe połączenie, udane iwera start i iwera disconnect (razem z plikami sesji).
+plik_odwolany() { printf '%s/sesje/%s.odwolany' "$DOM" "$PROJEKT"; }
+# Tylko gdy na dysku leży wciąż ten sam klucz, który dostał 401: nowy klucz (połączenie w międzyczasie) nie dostanie
+# znacznika po odpowiedzi dla starego.
+zapisz_odwolany() {
+  [ -n "$KLUCZ" ] && [ "$(cat "$(plik_klucza)" 2>/dev/null)" = "$KLUCZ" ] || return 0
+  katalog "$DOM/sesje" && { : > "$(plik_odwolany)"; } 2>/dev/null
+  return 0
+}
 # Ta rozmowa (ta sesja Claude Code) słucha jednego projektu z jednego folderu: zapis w ~/.iwera/rozmowy/<sesja>.
 plik_rozmowy() { printf '%s/rozmowy/%s' "$DOM" "$(kto_sesja)"; }
 # Polecenie z innego folderu albo projektu niż ten, którego słucha ta rozmowa: ostrzeżenie na stderr (działa dalej).
@@ -714,6 +724,7 @@ polacz_potwierdz() {
     fi
   fi
   mv -f "$DOM/oczekuje/$_projekt" "$_cel" && chmod 600 "$_cel"
+  rm -f "$(plik_odwolany)"
   printf '%s\n' "$ADRES" > "$_cel.adres" && chmod 600 "$_cel.adres"
   # Folder, w którym człowiek potwierdził połączenie: tylko w nim (i w innych folderach z listy) klucz będzie działał.
   dopisz_folder "$_projekt" "$_folder" || { blad "Nie mogę zapisać listy folderów projektu." "Cannot save the project's folder list."; exit 2; }
@@ -782,7 +793,9 @@ cmd_start() {
       "This computer is waiting for approval on the Iwera page: click “This is my computer” there, then run again: iwera start --model \"<model name>\""
     exit 1
   fi
+  odwolany_401 && zapisz_odwolany
   ocen || exit $?
+  rm -f "$(plik_odwolany)"
   # Nowszy serwer podaje nazwę projektu i konto: jedna linia na początku, żeby człowiek widział, z czym pracuje ten folder.
   # Starszy serwer tych pól nie ma: wtedy nic nie wypisujemy.
   _pn=$(pole_json projekt_nazwa); _pk=$(pole_json konto)
@@ -964,6 +977,36 @@ folder_odpadl() { [ -f "$(plik_folderow "$PROJEKT")" ] && ! folder_na_liscie "$P
 znacznik() { # znacznik PLIK: pid i czas ostatniego pulsu (dla „iwera status”)
   printf '%s %s\n' "$$" "$(date +%s)" > "$1.tmp.$$" 2>/dev/null && mv -f "$1.tmp.$$" "$1" 2>/dev/null
 }
+cudzy_znacznik() { # cudzy_znacznik PLIK → 0, gdy znacznik należy do innego, żywego procesu (np. nowej czujki tej sesji)
+  [ -f "$1" ] || return 1
+  set -- $(cat "$1" 2>/dev/null)
+  [ $# -eq 2 ] || return 1
+  [ "$1" != "$$" ] && kill -0 "$1" 2>/dev/null
+}
+# Sen czujki i pętli: sleep w tle i wait, żeby sygnał (TERM, HUP, INT) uruchomił pułapkę od razu, a nie dopiero po końcu snu
+# (do 30 s, przy przerwie 120 s). Sen nie trzyma wyjścia (potok narzędzia Monitor), a pułapka wyjścia go ubija (ubij_sen).
+_spi=''
+spij() { sleep "$1" >/dev/null 2>&1 </dev/null & _spi=$!; wait "$_spi" 2>/dev/null; _spi=''; return 0; }
+ubij_sen() { [ -n "$_spi" ] && kill "$_spi" 2>/dev/null; _spi=''; return 0; }
+# Koniec słuchania (POST /l/koniec, od 0.2.3): strona pokazuje „Offline” od razu, a nie po 90 s ciszy. Tylko z pułapki wyjścia
+# czujki (i pętli zapasowej przy sygnale). Limit 3 s, wynik pomijany (starsza funkcja odpowie 404, brak sieci = nic), kod wyjścia
+# programu się nie zmienia. Bez zgłoszenia, gdy: wyjście po odłączeniu, przejęciu, blokadzie albo przy starej wersji
+# (_bez_konca=1), druga droga słuchania tej sesji żyje (znacznik $1 świeży) albo własny znacznik ($2) należy już do innego procesu.
+_bez_konca=1
+zglos_koniec() { # zglos_koniec ZNACZNIK_DRUGIEJ_DROGI WŁASNY_ZNACZNIK
+  [ "$_bez_konca" = 1 ] && return 0
+  _bez_konca=1
+  [ -n "$TMP" ] && [ -d "$TMP" ] || return 0
+  _wk=$(wiek "$1") && [ "$_wk" -le 75 ] && return 0
+  cudzy_znacznik "$2" && return 0
+  pasuje '^[A-Za-z0-9_-]{8,64}$' "${_sesja:-}" || return 0
+  [ -f "$(plik_klucza)" ] || return 0
+  KLUCZ=$(cat "$(plik_klucza)" 2>/dev/null) || return 0
+  [ -n "$KLUCZ" ] || return 0
+  printf '{"sesja":"%s"}' "$_sesja" > "$TMP/koniec" 2>/dev/null || return 0
+  CZAS=3 http POST /l/koniec "$TMP/koniec" >/dev/null 2>&1
+  return 0
+}
 
 cmd_czuwaj() {
   [ $# -eq 0 ] || uzycie
@@ -986,19 +1029,24 @@ cmd_czuwaj() {
   _ps=$(plik_sesji); _sesja=$(sed -n 1p "$_ps")
   _kf=$FOLDER_KONF
   _zn="$_ps.czuwaj"
-  trap 'rm -f "$_zn"; sprzataj' EXIT
+  # Wyjście czujki (sygnał przy zamknięciu okna Claude Code albo zwykłe) zgłasza koniec słuchania; nie przy odłączeniu,
+  # przejęciu, blokadzie i starej wersji (_bez_konca=1 przed exit), przy żywej pętli tej sesji i gdy znacznik ma już nowa czujka.
+  # Znacznik kasujemy tylko własny. HUP jawnie: dash bez pułapki nie wykonałby pułapki wyjścia.
+  trap 'ubij_sen; zglos_koniec "$_ps.petla" "$_zn"; cudzy_znacznik "$_zn" || rm -f "$_zn"; sprzataj' EXIT
+  trap 'exit 129' HUP
   nowy_tmp
+  _bez_konca=0
   _ost=''; _bledy=0; _co=5; _nieakt=0; _przerwa=0
   while :; do
-    if [ ! -f "$(plik_klucza)" ] || folder_odpadl "$_kf"; then linia_odlaczony; exit 0; fi
+    if [ ! -f "$(plik_klucza)" ] || folder_odpadl "$_kf"; then _bez_konca=1; linia_odlaczony; exit 0; fi
     KLUCZ=$(cat "$(plik_klucza)")
     CZAS=15 http GET "/l/puls?sesja=$_sesja"
-    if [ "$KOD_HTTP" = 426 ]; then linia_stara; exit 0; fi
+    if [ "$KOD_HTTP" = 426 ]; then _bez_konca=1; linia_stara; exit 0; fi
     if [ "$KOD_HTTP" = 200 ] && czytaj_puls; then
       if [ "$PULS_STOP" = 1 ]; then
         _nowa=$(sed -n 1p "$_ps" 2>/dev/null)
         if [ -n "$_nowa" ] && [ "$_nowa" != "$_sesja" ] && pasuje '^[A-Za-z0-9_-]{8,64}$' "$_nowa"; then _sesja=$_nowa; continue; fi
-        linia_stop; exit 0
+        _bez_konca=1; linia_stop; exit 0
       fi
       if [ $_bledy -ge 3 ] || [ "$_przerwa" = 1 ]; then linia_wrocilo; fi
       _bledy=0; _co=$P_CO; _nieakt=0; _przerwa=0
@@ -1009,7 +1057,7 @@ cmd_czuwaj() {
         _ost=$P_OST; [ "$P_NOWE" -gt 0 ] && linia_nowe "$P_NOWE"
       fi
     elif odwolany_401; then
-      linia_odlaczony; exit 0
+      _bez_konca=1; zapisz_odwolany; linia_odlaczony; exit 0
     elif [ "$KOD_HTTP" = 401 ]; then
       # 401 bez kodu funkcji: nie odłączamy się (klucz może być dobry), tylko raz mówimy o możliwej starej wtyczce.
       [ "$_nieakt" = 0 ] && linia_nieaktualna
@@ -1019,12 +1067,12 @@ cmd_czuwaj() {
       [ "$_przerwa" = 0 ] && linia_przerwa
       _przerwa=1; _co=120
     elif zablokowane_403; then
-      linia_zablokowane; exit 0
+      _bez_konca=1; linia_zablokowane; exit 0
     else
       _bledy=$((_bledy + 1)); _co=30
       [ $_bledy -eq 3 ] && linia_brak_sieci
     fi
-    sleep "$_co"
+    spij "$_co"
   done
 }
 
@@ -1037,7 +1085,13 @@ cmd_czekaj() {
   _ps=$(plik_sesji)
   if [ ! -f "$_ps" ]; then m "IWERA: najpierw iwera start." "IWERA: run iwera start first."; exit 0; fi
   _sesja=$(sed -n 1p "$_ps"); _zn="$_ps.petla"; _kf=$FOLDER_KONF
-  trap 'rm -f "$_zn"; sprzataj' EXIT
+  # Pętla kończy się po każdym zdarzeniu i co 540 s, a until od razu ją wznawia: zwykłe wyjście NIE zgłasza końca słuchania
+  # (strona migałaby „Offline”). Zgłasza tylko sygnał TERM albo HUP (zatrzymanie zadania w tle, zamknięcie okna), i to nie
+  # wtedy, gdy czujka tej sesji żyje albo znacznik pętli ma już inny proces (zglos_koniec).
+  _bez_konca=1
+  trap 'ubij_sen; zglos_koniec "$_ps.czuwaj" "$_zn"; cudzy_znacznik "$_zn" || rm -f "$_zn"; sprzataj' EXIT
+  trap '_bez_konca=0; exit 143' TERM
+  trap '_bez_konca=0; exit 129' HUP
   nowy_tmp
   _limit=${IWERA_CZEKAJ_S:-540}
   pasuje '^[0-9]{1,5}$' "$_limit" || _limit=540
@@ -1054,19 +1108,19 @@ cmd_czekaj() {
       _reszta=$(( _koniec - $(date +%s) ))
       [ "$_reszta" -le 0 ] && break
       [ "$_reszta" -lt "$P_CO" ] && P_CO=$_reszta
-      sleep "$P_CO"
+      spij "$P_CO"
     elif odwolany_401; then
-      linia_odlaczony; exit 0
+      zapisz_odwolany; linia_odlaczony; exit 0
     elif przerwa_503; then
       # Przerwa techniczna: po cichu dłuższa pauza (najwyżej do końca limitu tego przebiegu) i kod 1 (pętla czeka dalej).
       _reszta=$(( _koniec - $(date +%s) ))
       [ "$_reszta" -gt 120 ] && _reszta=120
-      [ "$_reszta" -gt 0 ] && sleep "$_reszta"
+      [ "$_reszta" -gt 0 ] && spij "$_reszta"
       exit 1
     elif zablokowane_403; then
       linia_zablokowane; exit 0
     else
-      sleep 30; exit 1
+      spij 30; exit 1
     fi
   done
   exit 1
@@ -1088,7 +1142,24 @@ cmd_stan() {
   _w=$(wiek "$_ps.czuwaj") && [ "$_w" -le 75 ] && _cz=dziala
   _w=$(wiek "$_ps.petla") && [ "$_w" -le 75 ] && _pe=dziala
   _s=nie; [ -f "$_ps" ] && _s=jest
-  printf 'projekt=%s sesja=%s czujka=%s petla=%s\n' "$PROJEKT" "$_s" "$_cz" "$_pe"
+  # Odłączony na stronie: znacznik po 401 „unauthenticated” albo (gdy nic nie słucha) jedno pytanie do serwera. Puls z
+  # identyfikatorem sesji, której nikt nie używa (prawdziwe zaczynają się od „s”): żywy klucz dostaje „stop” i nic nie
+  # przejmuje ani nie udaje słuchania; odwołany dostaje 401 „unauthenticated”. Brak sieci albo inna odpowiedź: jak dotąd.
+  _od=nie
+  if [ "$_cz" = nie ] && [ "$_pe" = nie ]; then
+    if [ -f "$(plik_odwolany)" ]; then _od=tak
+    else
+      nowy_tmp
+      CZAS=10 http GET "/l/puls?sesja=stan-sprawdzenie"
+      if odwolany_401; then zapisz_odwolany; _od=tak; fi
+    fi
+  fi
+  printf 'projekt=%s sesja=%s czujka=%s petla=%s odlaczony=%s\n' "$PROJEKT" "$_s" "$_cz" "$_pe" "$_od"
+  if [ "$_od" = tak ]; then
+    m "Ten komputer został odłączony na stronie Iwery (klucz odwołany). Nie uruchamiaj pętli: połącz od nowa nowym kodem ze strony (karta „Podłącz”): /iwera:start KOD" \
+      "This computer was disconnected on the Iwera page (key revoked). Do not start the loop: connect again with a new code from the page (the “Connect” card): /iwera:start CODE"
+    exit 1
+  fi
   if [ "$_s" = nie ]; then m "Najpierw: iwera start --model \"<nazwa modelu>\"" "First: iwera start --model \"<model name>\""; exit 1; fi
   if [ "$_cz" = dziala ] || [ "$_pe" = dziala ]; then
     m "Słucham: polecenia ze strony dotrą do tej sesji." "Listening: instructions from the page will reach this session."; exit 0

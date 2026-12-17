@@ -2,8 +2,8 @@
 
 Iwera (https://iwera.com) is a free website where you describe the app you want and build it step by step with your own Claude Code. This plugin connects Claude Code on your computer to your project on Iwera: Claude Code reads your instructions, tasks and decisions from the project page, builds the app in a folder on your computer and reports progress back to the page.
 
-Version: **0.2.2**
-SHA-256 of `plugin/bin/iwera`: `c6c6d444d8f693506691a8c38963f4414a6ec55e2f3d7ecffd6c705e18cd692c`
+Version: **0.2.3**
+SHA-256 of `plugin/bin/iwera`: `4c1b4b49815d0ef3126d6791fd2d0f9573e750117e8bb28a2dbadf567978f26e`
 
 ## Requirements
 
@@ -42,7 +42,7 @@ claude plugin install iwera@iwera
 
 or in one step (Claude Code 2.1.292 or later): `claude plugin install iwera --marketplace iweracom/iwera`
 
-To stay on exactly this release, add the marketplace with the release tag: `/plugin marketplace add iweracom/iwera#v0.2.2`
+To stay on exactly this release, add the marketplace with the release tag: `/plugin marketplace add iweracom/iwera#v0.2.3`
 
 When you install, Claude Code warns that plugins can run code on your computer, with access to your files and shell. That is true for this plugin too: read below what it runs and sends.
 
@@ -125,4 +125,4 @@ Report security problems to contact@iwera.com. See [SECURITY.md](SECURITY.md).
 
 All rights reserved by Q87 sp. z o.o. You may use the plugin under the Iwera Terms of Service (https://iwera.com/terms/).
 
-Iwera is not affiliated with, endorsed by or sponsored by Anthropic. Claude and Claude Code are trademarks of Anthropic, PBC.
+Iwera is not affiliated with, endorsed by or sponsored by Anthropic, Apple, Google or GitHub. Claude and Claude Code are trademarks of Anthropic, PBC. Apple, iPhone, Mac, Xcode and App Store are trademarks of Apple Inc. Google, Android and Google Play are trademarks of Google LLC. GitHub is a trademark of GitHub, Inc.
