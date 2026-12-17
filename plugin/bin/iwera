@@ -35,7 +35,7 @@ WINDOWS=0
 case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1 ;; esac
 CYGPATH=/usr/bin/cygpath
 
-WERSJA=0.2.1
+WERSJA=0.2.2
 # Katalog kluczy: zawsze $HOME/.iwera. IWERA_DOM i IWERA_SESJA_KLUCZ działają tylko w próbach (IWERA_PROBY=1): środowisko
 # sesji ustawia też folder (np. env w .claude/settings.json sklonowanego repozytorium), a taki folder nie może podłożyć
 # cudzego klucza ani przenieść kluczy do repozytorium.

@@ -22,9 +22,9 @@ Właściciel zatwierdza na stronie kafelkami. Zatwierdzony kafelek, który wysta
 
 ## Wystawienie kafelka
 Zmiana `{"op":"set","kol":"decyzje","id":"D-<RRRRMMDD-GGMMSS>-<krótko>","wersja":0,"dane":{…}}` → `iwera write <plik>`. Pola:
-- `typ`: `plan` | `wynik` | `wdrozenie` | `decyzja`; `tytul`: jedna linia, ≤ 140 znaków, zwykłymi słowami;
+- `typ`: `plan` | `wynik` | `wdrozenie` | `decyzja`; `tytul`: jedna linia, ≤ 140 znaków, zwykłymi słowami, bez słowa „Plan:” albo „Wynik:” na początku (strona sama pokazuje typ przed tytułem);
 - `opis`: po co i co się zmieni; `co_sie_stanie`: lista dokładnych kroków, które wykonasz po zgodzie;
-- `skutki`: co zmieni się dla ludzi; `odwracalne`: jak cofnąć (tekst; pusto = nie da się); `po_odrzuceniu`: co zrobisz po odrzuceniu;
+- `skutki`: co zmieni się dla ludzi; `odwracalne`: jak cofnąć (tekst; pusto = nie da się; nie zaczynaj od „Tak” ani „Nie”, strona sama dopisuje „tak,” przed tym tekstem); `po_odrzuceniu`: co zrobisz po odrzuceniu (kafelek `plan` albo `wynik` z polem `zadanie`: zostaw puste, wtedy po odrzuceniu strona sama odsyła zadanie do poprawki z uwagami właściciela; kafelek bez `zadanie`, np. „Mapa funkcji” i „Pierwsze ekrany”, oraz `wdrozenie` i `decyzja`: wypełnij zawsze);
 - `wymaga`: lista rzeczy potrzebnych przed wykonaniem; `galaz`: gałąź git (gdy dotyczy); `cele`: id funkcji z mapy; `zadanie`: id zadania;
 - `wrazliwe`: true/false; `poziom`: `kafelek` albo `rozmowa` (nieodwracalne: kasowanie danych, płatności naprawdę, publikacja, wysyłka do sklepów, nieodwracalne zmiany w bazie; zawsze też każdy krok z `git push`, nowym `git remote` albo adresem spoza tego komputera (innym niż 127.0.0.1 i localhost));
 - `gotowe`: true/false, `czego_brakuje` (gdy `gotowe:false`), `dowod`: co sprawdziłeś i jak (wymagany przy `wynik` i `wdrozenie`);
@@ -42,6 +42,7 @@ Po udanym `iwera write` program sam zapamiętuje na tym komputerze id nowych kaf
 8. Po wykonaniu: wpis w `dziennik` (id `L-<RRRRMMDD-GGMMSS>-<krótko>` z czasu, bez licznika; `{kiedy, tekst, zadanie?, typ}`; jeden na każdy kafelek ustawiony na `wykonane`, nie przy wystawieniu ani przy oddaniu wyniku do oceny), zadanie → `zrobione` (gdy kafelek wyniku albo wdrożenia dotyczy zadania w `do_oceny` i to był jego ostatni krok; serwer nie przyjmie „zrobione” po samym planie ani z `w_toku`), krótka odpowiedź w rozmowie.
 
 ## Odrzucenie i cofnięcie
+- „Odrzucam: …” przy kafelku `plan` albo `wynik` z `zadanie` i bez `po_odrzuceniu` → niczego z `co_sie_stanie` nie wykonujesz; zadanie wróciło do `zadania_teraz` z `uwagi_wlasciciela` (po planie: `plan_ok:false`, najpierw nowy plan), inne kafelki zadania są wycofane. Poprawiasz jak przy „Do poprawki” w **build**, potem nowy kafelek z nowym id. Gdy wiadomość mówi, że zadanie NIE wróciło samo, sprawdź jego stan i odpowiedz w rozmowie.
 - `decyzje_odrzucone` → nic z `co_sie_stanie`. Wykonujesz tylko pole `odrzucone_po` (to, co właściciel widział przy odrzuceniu), potem `update {obsluzono: ISO}`.
 - „Cofam zgodę: …” → stan wrócił do `czeka`: niczego nie wykonujesz.
 - „Do poprawki: …” → zatwierdzone, niewykonane kafelki zadania są wycofane: nie wykonujesz ich; po poprawce nowy kafelek z nowym id.
