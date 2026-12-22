@@ -35,7 +35,7 @@ WINDOWS=0
 case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) WINDOWS=1 ;; esac
 CYGPATH=/usr/bin/cygpath
 
-WERSJA=0.2.3
+WERSJA=0.2.4
 # Katalog kluczy: zawsze $HOME/.iwera. IWERA_DOM i IWERA_SESJA_KLUCZ działają tylko w próbach (IWERA_PROBY=1): środowisko
 # sesji ustawia też folder (np. env w .claude/settings.json sklonowanego repozytorium), a taki folder nie może podłożyć
 # cudzego klucza ani przenieść kluczy do repozytorium.
@@ -440,6 +440,10 @@ pole_liczba_jedno() {
 odwolany_401() { [ "$KOD_HTTP" = 401 ] && [ "$(pole_odp code)" = unauthenticated ]; }
 # 403 z przyczyną „konto_zablokowane”: właściciel projektu zablokowany. Z odpowiedzi tylko porównanie ze stałą.
 zablokowane_403() { [ "$KOD_HTTP" = 403 ] && [ "$(pole_odp przyczyna)" = konto_zablokowane ]; }
+# 403 z przyczyną „brak_akceptacji” (od 0.2.4): właściciel projektu nie zaakceptował aktualnego regulaminu Iwery. To odpowiedź
+# serwera, a nie brak sieci: klucz jest dobry i zostaje, a po akceptacji na stronie wszystko działa od następnego zapytania.
+# Z odpowiedzi tylko porównanie ze stałą; pole powod nie trafia do komunikatu.
+akceptacja_403() { [ "$KOD_HTTP" = 403 ] && [ "$(pole_odp przyczyna)" = brak_akceptacji ]; }
 
 # Jak zaktualizować wtyczkę w Claude Code (rynki spoza Anthropic nie aktualizują się same). Nazwy rynku program nie zna,
 # więc w poleceniu z powłoki stoi opis zamiast nazwy.
@@ -471,6 +475,12 @@ ocen() {
   if zablokowane_403; then
     blad "Konto właściciela tego projektu jest zablokowane w Iwerze. Nic nie wysłano albo nic nie zapisano. Powiedz to człowiekowi: może napisać do Iwery przez stronę Kontakt. Nie ponawiaj." \
          "The account that owns this project is blocked in Iwera. Nothing was sent or nothing was saved. Tell the person: they can write to Iwera through the Contact page. Do not retry."
+    return 1
+  fi
+  # Regulamin: tylko 403 z tą przyczyną; stałe zdanie z adresem strony (z odpowiedzi nic do komunikatu).
+  if akceptacja_403; then
+    blad "Iwera czeka, aż właściciel projektu zaakceptuje aktualny regulamin. Nic nie wysłano albo nic nie zapisano. Powiedz to człowiekowi: niech otworzy https://iwera.com, zaloguje się i zaakceptuje regulamin, a potem spróbuj ponownie. To nie jest brak sieci; nie ponawiaj w pętli." \
+         "Iwera needs the project owner to accept the current Terms of Service. Nothing was sent or nothing was saved. Tell the person: open https://iwera.com, sign in and accept the Terms, then try again. This is not a network problem; do not retry in a loop."
     return 1
   fi
   case "$_przyczyna" in
@@ -696,6 +706,8 @@ polacz_potwierdz() {
   nowy_tmp
   CZAS=20 http POST /l/potwierdz
   if [ "$KOD_HTTP" != 200 ]; then
+    # Regulamin (403 brak_akceptacji): to nie odwołany kod. Oczekujące połączenie zostaje, po akceptacji wystarczy ponowić potwierdzenie.
+    if akceptacja_403; then ocen; exit $?; fi
     if [ "$KOD_HTTP" = 403 ] || odwolany_401; then
       rm -f "$DOM/oczekuje/$_projekt" "$DOM/oczekuje/ostatni"
       blad "Za późno albo kod odwołany. Połącz od nowa nowym kodem ze strony." "Too late or revoked. Connect again with a new code from the page."; exit 1
@@ -750,6 +762,8 @@ polacz_potwierdz() {
           "Computer approved on the page. Connected this folder to project $_projekt (${_ety:-computer}). Next: iwera start --model \"<model name>\""
         return 0
       fi
+      # Regulamin (403 brak_akceptacji) w trakcie czekania: to nie odrzucenie komputera, klucz zostaje i czekamy dalej.
+      akceptacja_403 && continue
       if [ "$KOD_HTTP" = 403 ] || odwolany_401; then
         rm -f "$_cel" "$_cel.adres" "$_cel.folder"
         blad "Za późno albo komputer odrzucony na stronie. Połącz od nowa nowym kodem ze strony." "Too late or the computer was rejected on the page. Connect again with a new code from the page."; exit 1
@@ -795,7 +809,7 @@ cmd_start() {
   fi
   odwolany_401 && zapisz_odwolany
   ocen || exit $?
-  rm -f "$(plik_odwolany)"
+  rm -f "$(plik_odwolany)" "$_ps.akcept"
   # Nowszy serwer podaje nazwę projektu i konto: jedna linia na początku, żeby człowiek widział, z czym pracuje ten folder.
   # Starszy serwer tych pól nie ma: wtedy nic nie wypisujemy.
   _pn=$(pole_json projekt_nazwa); _pk=$(pole_json konto)
@@ -971,6 +985,10 @@ przerwa_503() { [ "$KOD_HTTP" = 503 ] && [ "$(pole_odp przyczyna)" = przerwa ]; 
 # Klucz zostaje na komputerze (blokadę można zdjąć); ta sesja przestaje słuchać.
 linia_zablokowane() { m "IWERA: konto właściciela projektu jest zablokowane w Iwerze. Ta sesja już nie słucha." "IWERA: the account that owns this project is blocked in Iwera. This session no longer listens."; }
 linia_nieaktualna() { m "IWERA: Iwera odrzuciła połączenie: możliwe, że wtyczka jest nieaktualna. Ponawiam co 30 s." "IWERA: Iwera rejected the connection: the plugin may be out of date. Retrying every 30 s."; }
+# Regulamin (403 brak_akceptacji, od 0.2.4): czujka mówi jedną stałą linię na cały czas czekania i pyta dalej co 30 s (po
+# akceptacji na stronie serwer odpowiada od następnego pulsu); pętla zapasowa mówi ją raz i budzi rozmowę, potem czeka po cichu.
+linia_akceptacja() { m "IWERA: Iwera czeka, aż właściciel projektu zaakceptuje aktualny regulamin. Powiedz to człowiekowi: niech otworzy https://iwera.com, zaloguje się i zaakceptuje regulamin. Sprawdzam co 30 s." "IWERA: Iwera needs the project owner to accept the current Terms of Service. Tell the person: open https://iwera.com, sign in and accept the Terms. Checking again every 30 s."; }
+linia_akceptacja_jest() { m "IWERA: regulamin zaakceptowany. Znowu słucham." "IWERA: the Terms are accepted. Listening again."; }
 # Folder czujki wypadł z listy folderów projektu (odłączony w tym folderze) albo klucz zniknął.
 folder_odpadl() { [ -f "$(plik_folderow "$PROJEKT")" ] && ! folder_na_liscie "$PROJEKT" "$1"; }
 
@@ -1036,7 +1054,7 @@ cmd_czuwaj() {
   trap 'exit 129' HUP
   nowy_tmp
   _bez_konca=0
-  _ost=''; _bledy=0; _co=5; _nieakt=0; _przerwa=0
+  _ost=''; _bledy=0; _co=5; _nieakt=0; _przerwa=0; _akcept=0
   while :; do
     if [ ! -f "$(plik_klucza)" ] || folder_odpadl "$_kf"; then _bez_konca=1; linia_odlaczony; exit 0; fi
     KLUCZ=$(cat "$(plik_klucza)")
@@ -1048,8 +1066,10 @@ cmd_czuwaj() {
         if [ -n "$_nowa" ] && [ "$_nowa" != "$_sesja" ] && pasuje '^[A-Za-z0-9_-]{8,64}$' "$_nowa"; then _sesja=$_nowa; continue; fi
         _bez_konca=1; linia_stop; exit 0
       fi
-      if [ $_bledy -ge 3 ] || [ "$_przerwa" = 1 ]; then linia_wrocilo; fi
-      _bledy=0; _co=$P_CO; _nieakt=0; _przerwa=0
+      if [ "$_akcept" = 1 ]; then linia_akceptacja_jest
+      elif [ $_bledy -ge 3 ] || [ "$_przerwa" = 1 ]; then linia_wrocilo; fi
+      _bledy=0; _co=$P_CO; _nieakt=0; _przerwa=0; _akcept=0
+      rm -f "$_ps.akcept"
       znacznik "$_zn"
       if [ -z "$_ost" ]; then
         _ost=$P_OST; [ "$P_NOWE" -gt 0 ] && linia_nowe "$P_NOWE"
@@ -1068,6 +1088,10 @@ cmd_czuwaj() {
       _przerwa=1; _co=120
     elif zablokowane_403; then
       _bez_konca=1; linia_zablokowane; exit 0
+    elif akceptacja_403; then
+      # Regulamin: jedna stała linia na cały czas czekania, bez „brak połączenia”; klucz zostaje, czujka pyta dalej co 30 s.
+      [ "$_akcept" = 0 ] && linia_akceptacja
+      _akcept=1; _bledy=0; _co=30
     else
       _bledy=$((_bledy + 1)); _co=30
       [ $_bledy -eq 3 ] && linia_brak_sieci
@@ -1103,6 +1127,7 @@ cmd_czekaj() {
     if [ "$KOD_HTTP" = 426 ]; then linia_stara; exit 0; fi
     if [ "$KOD_HTTP" = 200 ] && czytaj_puls; then
       [ "$PULS_STOP" = 1 ] && { linia_stop; exit 0; }
+      rm -f "$_ps.akcept"
       znacznik "$_zn"
       if [ "$P_NOWE" -gt 0 ]; then linia_nowe "$P_NOWE"; exit 0; fi
       _reszta=$(( _koniec - $(date +%s) ))
@@ -1119,6 +1144,15 @@ cmd_czekaj() {
       exit 1
     elif zablokowane_403; then
       linia_zablokowane; exit 0
+    elif akceptacja_403; then
+      # Regulamin: pierwszy raz stała linia i kod 0 (rozmowa się budzi i mówi to człowiekowi); znacznik obok pliku sesji
+      # sprawia, że kolejne przebiegi pętli czekają po cichu (30 s, kod 1), aż puls znowu przejdzie. Znacznik znika przy
+      # udanym pulsie, przy iwera start i razem z plikami sesji przy odłączeniu.
+      if [ -f "$_ps.akcept" ]; then spij 30; exit 1; fi
+      # Zapis znacznika w podpowłoce: błąd przekierowania przy wbudowanym „:” zamknąłby cały program (sh w trybie POSIX).
+      # Gdy znacznika nie da się zapisać, linia i tak idzie, a 30 s przerwy chroni przed pętlą bez przerw.
+      if ( : > "$_ps.akcept" ) 2>/dev/null; then linia_akceptacja; exit 0; fi
+      linia_akceptacja; spij 30; exit 0
     else
       spij 30; exit 1
     fi
@@ -1145,19 +1179,26 @@ cmd_stan() {
   # Odłączony na stronie: znacznik po 401 „unauthenticated” albo (gdy nic nie słucha) jedno pytanie do serwera. Puls z
   # identyfikatorem sesji, której nikt nie używa (prawdziwe zaczynają się od „s”): żywy klucz dostaje „stop” i nic nie
   # przejmuje ani nie udaje słuchania; odwołany dostaje 401 „unauthenticated”. Brak sieci albo inna odpowiedź: jak dotąd.
-  _od=nie
+  _od=nie; _ak=nie
   if [ "$_cz" = nie ] && [ "$_pe" = nie ]; then
     if [ -f "$(plik_odwolany)" ]; then _od=tak
     else
       nowy_tmp
       CZAS=10 http GET "/l/puls?sesja=stan-sprawdzenie"
       if odwolany_401; then zapisz_odwolany; _od=tak; fi
+      akceptacja_403 && _ak=tak
     fi
   fi
   printf 'projekt=%s sesja=%s czujka=%s petla=%s odlaczony=%s\n' "$PROJEKT" "$_s" "$_cz" "$_pe" "$_od"
   if [ "$_od" = tak ]; then
     m "Ten komputer został odłączony na stronie Iwery (klucz odwołany). Nie uruchamiaj pętli: połącz od nowa nowym kodem ze strony (karta „Podłącz”): /iwera:start KOD" \
       "This computer was disconnected on the Iwera page (key revoked). Do not start the loop: connect again with a new code from the page (the “Connect” card): /iwera:start CODE"
+    exit 1
+  fi
+  # Regulamin (403 brak_akceptacji przy sprawdzeniu): nie każemy uruchamiać pętli ani iwera start, tylko mówimy, na co Iwera czeka.
+  if [ "$_ak" = tak ]; then
+    m "Iwera czeka, aż właściciel projektu zaakceptuje aktualny regulamin. Powiedz to człowiekowi: niech otworzy https://iwera.com, zaloguje się i zaakceptuje regulamin. Potem uruchom: iwera start --model \"<nazwa modelu>\"" \
+      "Iwera needs the project owner to accept the current Terms of Service. Tell the person: open https://iwera.com, sign in and accept the Terms. Then run: iwera start --model \"<model name>\""
     exit 1
   fi
   if [ "$_s" = nie ]; then m "Najpierw: iwera start --model \"<nazwa modelu>\"" "First: iwera start --model \"<model name>\""; exit 1; fi

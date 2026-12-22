@@ -9,7 +9,10 @@
     {
       "name": "iwera",
       "source": "./plugin",
-      "description": "Connects Claude Code to your Iwera project: feature map, tasks, decisions and chat from the Iwera page, while Claude Code builds the app in a folder on your computer."
+      "description": "Connects Claude Code to your Iwera project: feature map, tasks, decisions and chat from the Iwera page, while Claude Code builds the app in a folder on your computer.",
+      "homepage": "https://iwera.com",
+      "repository": "https://github.com/iweracom/iwera",
+      "license": "SEE LICENSE IN LICENSE"
     }
   ]
 }

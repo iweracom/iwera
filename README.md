@@ -2,8 +2,8 @@
 
 Iwera (https://iwera.com) is a free website where you describe the app you want and build it step by step with your own Claude Code. This plugin connects Claude Code on your computer to your project on Iwera: Claude Code reads your instructions, tasks and decisions from the project page, builds the app in a folder on your computer and reports progress back to the page.
 
-Version: **0.2.3**
-SHA-256 of `plugin/bin/iwera`: `4c1b4b49815d0ef3126d6791fd2d0f9573e750117e8bb28a2dbadf567978f26e`
+Version: **0.2.4**
+SHA-256 of `plugin/bin/iwera`: `7b71674095142ad7fa47aedc111464bf5c0738db807e7b52a5c7a78fdc24399a`
 
 ## Requirements
 
@@ -42,7 +42,7 @@ claude plugin install iwera@iwera
 
 or in one step (Claude Code 2.1.292 or later): `claude plugin install iwera --marketplace iweracom/iwera`
 
-To stay on exactly this release, add the marketplace with the release tag: `/plugin marketplace add iweracom/iwera#v0.2.3`
+To stay on exactly this release, add the marketplace with the release tag: `/plugin marketplace add iweracom/iwera#v0.2.4`
 
 When you install, Claude Code warns that plugins can run code on your computer, with access to your files and shell. That is true for this plugin too: read below what it runs and sends.
 
@@ -62,6 +62,8 @@ You can turn on automatic updates for this marketplace in `/plugin` > **Marketpl
 The plugin has a fixed version number, so you get a new release only when we publish a new version, not with every change in this repository.
 
 If the program says "Update the Iwera plugin: the server no longer accepts this connector version", the Iwera server needs a newer plugin. The server saved nothing. Update as above, then ask Claude Code to run `iwera version` to check the version. A new connection code does not help.
+
+If the program says "Iwera needs the project owner to accept the current Terms of Service", the Iwera Terms have changed and the owner of the project has not accepted the new version yet. This is not a network problem and the key stays on your computer. Open https://iwera.com, sign in and accept the Terms. The watcher keeps checking every 30 seconds and listens again by itself; other commands work again on the next try. Available from version 0.2.4; older versions showed "no connection" here.
 
 ## Approvals in Claude Code
 
@@ -121,8 +123,8 @@ The plugin has one background watcher (`plugin/monitors/monitors.json`). It star
 
 Report security problems to contact@iwera.com. See [SECURITY.md](SECURITY.md).
 
-## Legal
+## Licence
 
-All rights reserved by Q87 sp. z o.o. You may use the plugin under the Iwera Terms of Service (https://iwera.com/terms/).
+Copyright (c) 2026 Q87 sp. z o.o. All rights reserved. This plugin is proprietary software, not open source. You may install and use it, free of charge, only to connect Claude Code to the Iwera service (https://iwera.com), in line with the Iwera Terms of Service (https://iwera.com/terms/). Without written permission from Q87 sp. z o.o. you may not copy it beyond what installing and using it requires, modify, distribute or sublicense it, or use it with other services. It comes "as is", without warranty. The full text is in [LICENSE](LICENSE); the same file is installed with the plugin as `plugin/LICENSE`. Questions: contact@iwera.com.
 
 Iwera is not affiliated with, endorsed by or sponsored by Anthropic, Apple, Google or GitHub. Claude and Claude Code are trademarks of Anthropic, PBC. Apple, iPhone, Mac, Xcode and App Store are trademarks of Apple Inc. Google, Android and Google Play are trademarks of Google LLC. GitHub is a trademark of GitHub, Inc.
