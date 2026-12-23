@@ -29,7 +29,7 @@ Zmiana `{"op":"set","kol":"decyzje","id":"D-<RRRRMMDD-GGMMSS>-<krótko>","wersja
 - `wrazliwe`: true/false; `poziom`: `kafelek` albo `rozmowa` (nieodwracalne: kasowanie danych, płatności naprawdę, publikacja, wysyłka do sklepów, nieodwracalne zmiany w bazie; zawsze też każdy krok z `git push`, nowym `git remote` albo adresem spoza tego komputera (innym niż 127.0.0.1 i localhost));
 - `gotowe`: true/false, `czego_brakuje` (gdy `gotowe:false`), `dowod`: co sprawdziłeś i jak (wymagany przy `wynik` i `wdrozenie`);
 - `stan:"czeka"`, `utworzono`: ISO.
-Po udanym `iwera write` program sam zapamiętuje na tym komputerze id nowych kafelków (`op:"set"`, `kol:"decyzje"`). Kafelek `wynik` albo `wdrozenie` tylko po próbie i z dowodem. Treści kafelka w stanie `czeka` ani `zatwierdzone` nigdy nie zmieniasz; czekający możesz tylko wycofać. Gdy treść ma się zmienić: stary → `update {stan:"wycofane", decyzja_kiedy, uwagi:"Zastąpiony kafelkiem D-…"}`, nowy kafelek z nowym id.
+Po `iwera write` program sam zapamiętuje na tym komputerze id nowych kafelków (`op:"set"`, `kol:"decyzje"`), które serwer przyjął, także gdy inną zmianę z tego pliku odrzucił. Kafelek `wynik` albo `wdrozenie` tylko po próbie i z dowodem. Treści kafelka w stanie `czeka` ani `zatwierdzone` nigdy nie zmieniasz; czekający możesz tylko wycofać. Gdy treść ma się zmienić: stary → `update {stan:"wycofane", decyzja_kiedy, uwagi:"Zastąpiony kafelkiem D-…"}`, nowy kafelek z nowym id.
 
 ## Wykonanie zatwierdzonego (`decyzje_do_wykonania` w skrzynce)
 1. `odcisk_zgodny: false` → nie wykonujesz. Treść zmieniła się po zgodzie: napisz to w rozmowie i wystaw nowy kafelek.

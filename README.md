@@ -2,8 +2,8 @@
 
 Iwera (https://iwera.com) is a free website where you describe the app you want and build it step by step with your own Claude Code. This plugin connects Claude Code on your computer to your project on Iwera: Claude Code reads your instructions, tasks and decisions from the project page, builds the app in a folder on your computer and reports progress back to the page.
 
-Version: **0.2.4**
-SHA-256 of `plugin/bin/iwera`: `7b71674095142ad7fa47aedc111464bf5c0738db807e7b52a5c7a78fdc24399a`
+Version: **0.2.5**
+SHA-256 of `plugin/bin/iwera`: `332a49b67d14376aaa57f9351972bfb75f0fdebd8fe3757affecf8abc777fbcd`
 
 ## Requirements
 
@@ -42,7 +42,7 @@ claude plugin install iwera@iwera
 
 or in one step (Claude Code 2.1.292 or later): `claude plugin install iwera --marketplace iweracom/iwera`
 
-To stay on exactly this release, add the marketplace with the release tag: `/plugin marketplace add iweracom/iwera#v0.2.4`
+To stay on exactly this release, add the marketplace with the release tag: `/plugin marketplace add iweracom/iwera#v0.2.5`
 
 When you install, Claude Code warns that plugins can run code on your computer, with access to your files and shell. That is true for this plugin too: read below what it runs and sends.
 
@@ -64,6 +64,8 @@ The plugin has a fixed version number, so you get a new release only when we pub
 If the program says "Update the Iwera plugin: the server no longer accepts this connector version", the Iwera server needs a newer plugin. The server saved nothing. Update as above, then ask Claude Code to run `iwera version` to check the version. A new connection code does not help.
 
 If the program says "Iwera needs the project owner to accept the current Terms of Service", the Iwera Terms have changed and the owner of the project has not accepted the new version yet. This is not a network problem and the key stays on your computer. Open https://iwera.com, sign in and accept the Terms. The watcher keeps checking every 30 seconds and listens again by itself; other commands work again on the next try. Available from version 0.2.4; older versions showed "no connection" here.
+
+If the connection breaks for a moment, the program retries by itself (from version 0.2.5): reads up to two more times within about 28 seconds, writes only when the request surely did not reach the server. If a write breaks half way, or the server answers it with an error such as 502, the program does not repeat it: it says that it is not known whether the changes arrived, and Claude Code checks what is saved before it sends anything again. The message about an insecure connection appears only for a real certificate problem.
 
 ## Approvals in Claude Code
 
@@ -91,6 +93,8 @@ These are not the only commands. The plugin's instructions also tell Claude Code
 ## What the plugin sends and where
 
 The program talks only to the fixed address written in it: `https://ukcfuzcxnrwglcykboen.supabase.co/functions/v1/api` (the Iwera service, over HTTPS with certificate checks and no redirects). For Iwera running on your own computer it uses only `http://127.0.0.1` with a port from 5350 to 5399. It does not take other addresses from files, settings or server answers.
+
+From version 0.2.5 the program ignores the environment variables `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `SSLKEYLOGFILE`, so a folder or a script cannot make it trust another certificate or save the connection secrets. The downside: on a company network that replaces certificates with its own, the plugin may not connect.
 
 What it sends:
 
